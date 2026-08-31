@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from .durak_engine import Card, DurakGame, IllegalMove
 
@@ -21,8 +21,11 @@ from .durak_engine import Card, DurakGame, IllegalMove
 # Правила (как играют вживую):
 #   * погон цепляется ТОЛЬКО в финале партии, и только один за партию;
 #   * получает его тот, кто ЗАБРАЛ последние карты и остался дураком;
-#   * лестница строгая и ПЕРСОНАЛЬНАЯ: 6 → 7 → 8 → 9 → 10 → В → Д → К → Т → дама пик.
-#     Подцепил 6 — тебе нужна 7, а остальным всё ещё 6;
+#   * лестница строгая: 6 → 7 → 8 → 9 → 10 → В → Д → К → Т → дама пик.
+#     В обычном режиме она ПЕРСОНАЛЬНАЯ: подцепил 6 — тебе нужна 7, а
+#     остальным всё ещё 6. В ПАРНОМ режиме лестница ОБЩАЯ НА КОМАНДУ:
+#     проиграли двое вместе, значит и следующую ступень может подцепить
+#     любой из напарников;
 #   * положили не ту ступень — ничего не происходит;
 #   * полный комплект из четырёх карт нужной ступени пропускает следующую;
 #   * одной козырной карты мало — нужна хотя бы одна некозырная того же достоинства.
@@ -129,11 +132,18 @@ class Room:
     last_event: Optional[dict] = None
     # Статистика сессии. Ключи — ники, чтобы данные пережили переподключения.
     losses: dict[str, int] = field(default_factory=dict)
-    levels: dict[str, int] = field(default_factory=dict)  # ступень лестницы погонов
+    # Ступень лестницы погонов. Ключ — результат _level_key():
+    # в обычном режиме это ник, в парном — общий ключ команды.
+    levels: dict[str, int] = field(default_factory=dict)
     games_played: int = 0
     result_recorded: bool = False
     # Проигравший прошлой партии — по правилам следующую он открывает сам.
     last_loser_name: Optional[str] = None
+    # Итог посчитан, но ещё не показан: несколько секунд держим карты на столе,
+    # чтобы последний ход не исчезал одновременно с появлением экрана результата.
+    pending_result: Optional[dict] = None
+    result_revealed: bool = False
+    reveal_task: Any = field(default=None, repr=False, compare=False)
 
     # ---------- Лобби ----------
 
@@ -186,7 +196,47 @@ class Room:
     def can_start(self) -> bool:
         return self.game is None and 2 <= len(self.seats) <= 6
 
+    # ---------- Команды (парный режим) ----------
+
+    def _pairs_active(self) -> bool:
+        """Парный режим реально работает только при 4 или 6 игроках — как в движке."""
+        return self.pair_defense and len(self.seats) in (4, 6)
+
+    def team_names(self, name: str) -> list[str]:
+        """
+        Все ники команды игрока. Партнёры сидят через одного, поэтому команда —
+        это места одной чётности. В обычном режиме команда состоит из него одного.
+        """
+        if not self._pairs_active():
+            return [name]
+        lowered = name.strip().lower()
+        idx = next(
+            (i for i, s in enumerate(self.seats) if s.name.strip().lower() == lowered),
+            None,
+        )
+        if idx is None:
+            return [name]
+        return [s.name for i, s in enumerate(self.seats) if i % 2 == idx % 2]
+
+    def _level_key(self, name: str) -> str:
+        """
+        Ключ лестницы погонов: личный в обычном режиме, ОБЩИЙ НА КОМАНДУ в парном.
+        Благодаря общему ключу следующую ступень может подцепить любой из
+        напарников — лестница у пары одна на двоих.
+        """
+        return "|".join(sorted(n.strip().lower() for n in self.team_names(name)))
+
     # ---------- Партия ----------
+
+    def _cancel_reveal(self) -> None:
+        """Снимает отложенный показ результата — например, при старте новой партии."""
+        task = self.reveal_task
+        self.reveal_task = None
+        if task is not None:
+            try:
+                task.cancel()
+            except Exception:  # noqa: BLE001
+                pass
 
     def start_game(self, by_name: str) -> None:
         if self.game is not None:
@@ -196,7 +246,10 @@ class Room:
         if len(self.seats) < 2:
             raise IllegalMove("Нужно минимум 2 игрока")
 
+        self._cancel_reveal()
         self.result_recorded = False
+        self.pending_result = None
+        self.result_revealed = False
         self.game = DurakGame(
             players=[(s.pid, s.name) for s in self.seats],
             translatable=self.translatable,
@@ -212,7 +265,10 @@ class Room:
         self.seats = alive
         for i, s in enumerate(self.seats):
             s.pid = f"seat{i}"
+        self._cancel_reveal()
         self.result_recorded = False
+        self.pending_result = None
+        self.result_revealed = False
         self.game = DurakGame(
             players=[(s.pid, s.name) for s in self.seats],
             translatable=self.translatable,
@@ -235,8 +291,9 @@ class Room:
 
     def record_result(self) -> Optional[dict]:
         """
-        Итог партии. Проигрыш засчитывается всегда, а погон — только если
-        забранные в финале карты совпали с нужной ступенью лестницы.
+        Итог партии. Проигрыш засчитывается всей команде проигравшего,
+        а погон — только если забранные в финале карты совпали с нужной
+        ступенью лестницы (в парном режиме — общей ступенью команды).
         """
         if self.game is None or self.result_recorded:
             return None
@@ -252,11 +309,17 @@ class Room:
 
         seat = self.seat_by_pid(loser.pid)
         name = seat.name if seat else loser.name
-        self.losses[name] = self.losses.get(name, 0) + 1
+
+        # Проигрывает вся команда: либо двое выиграли, либо двое проиграли.
+        team = self.team_names(name)
+        for n in team:
+            self.losses[n] = self.losses.get(n, 0) + 1
         self.last_loser_name = name
+        key = self._level_key(name)
 
         result = {
             "loser": name,
+            "losers": team,
             "losses": self.losses[name],
             "epaulette_awarded": False,
         }
@@ -265,7 +328,7 @@ class Room:
         taken_info = self.game.last_taken
         if not taken_info or taken_info[0] != loser.pid:
             result["reason"] = "Погон не засчитан — карты в финале не были забраны"
-            result.update(epaulette_for(self.levels.get(name, 0)))
+            result.update(epaulette_for(self.levels.get(key, 0)))
             return result
 
         # Заход должен быть "чистым": если проигравший уже успел что-то
@@ -274,7 +337,7 @@ class Room:
         # твоя удачная защита не должна задним числом стать погоном,
         # даже если карта физически вернулась к тебе в руку при взятии.
         if not self.game.last_taken_clean:
-            level = self.levels.get(name, 0)
+            level = self.levels.get(key, 0)
             result["reason"] = (
                 "Погон не засчитан — в этом заходе ты уже успел отбиться, "
                 "а взял лишь остаток (например, вернул свой же козырь)"
@@ -282,7 +345,7 @@ class Room:
             result.update(epaulette_for(level))
             return result
 
-        level = self.levels.get(name, 0)
+        level = self.levels.get(key, 0)
         outcome = evaluate_epaulette(level, taken_info[1], self.game.trump_suit)
 
         if outcome is None:
@@ -295,7 +358,7 @@ class Room:
             result.update(epaulette_for(level))
             return result
 
-        self.levels[name] = outcome["new_level"]
+        self.levels[key] = outcome["new_level"]
         result["epaulette_awarded"] = True
         result["matched"] = outcome["matched"]
         result["skipped"] = outcome["skipped"]
@@ -304,15 +367,19 @@ class Room:
 
     def standings(self) -> list[dict]:
         """Таблица сессии: звание каждого и что ему нужно подцепить дальше."""
+        pairs = self._pairs_active()
         rows = []
-        for s in self.seats:
-            level = self.levels.get(s.name, 0)
+        for i, s in enumerate(self.seats):
+            # в парном режиме ступень читается по КОМАНДНОМУ ключу,
+            # поэтому у обоих напарников отображается одно звание
+            level = self.levels.get(self._level_key(s.name), 0)
             rows.append(
                 {
                     "pid": s.pid,
                     "name": s.name,
                     "char_id": s.char_id,
                     "connected": s.connected,
+                    "team": (i % 2) if pairs else None,
                     "losses": self.losses.get(s.name, 0),
                     **epaulette_for(level),
                 }
@@ -380,6 +447,14 @@ class Room:
         char_by_pid = {s.pid: s.char_id for s in self.seats}
         for p in game_state["players"]:
             p["char_id"] = char_by_pid.get(p["pid"], "jack")
+
+        # Партия окончена, но результат ещё придерживаем: подсовываем клиенту
+        # финальный стол вместо уже очищенного и прячем проигравшего, чтобы
+        # экран итогов не выпрыгнул раньше, чем игроки увидят последний ход.
+        if self.pending_result and not self.result_revealed:
+            game_state["table"] = game_state.get("final_table", [])
+            game_state["loser"] = None
+            game_state["result_pending"] = True
 
         return {
             "type": "state",

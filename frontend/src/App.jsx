@@ -793,7 +793,7 @@ function StandingsTable({ standings, myPid }) {
         Погоны сессии
       </div>
       <div style={{ fontSize: 9.5, color: C.inkSoft, marginBottom: 8, lineHeight: 1.4 }}>
-        Слева — подцепленный погон. Лестница у каждого своя:
+        Слева — подцепленный погон. В парном режиме лестница общая на команду:
         6 → 7 → 8 → 9 → 10 → В → Д → К → Т → дама пик.
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -1349,7 +1349,15 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
   );
   const iAmReady = (game.passed || []).includes(myPid);
   const paused = game.paused;
-  const finished = game.phase === 'finished';
+  // Сервер придерживает итог несколько секунд, чтобы последние карты
+  // успели полежать на столе. Пока флаг стоит — экран результата не показываем.
+  const resultPending = game.result_pending === true;
+  const finished = game.phase === 'finished' && !resultPending;
+  const loserNames =
+      state.last_event?.kind === 'game_over' ? state.last_event.losers || [] : [];
+  const myName = game.players.find((p) => p.pid === myPid)?.name || '';
+  // в парном режиме проигрывают оба — не только тот, кто взял последние карты
+  const iLost = game.loser === myPid || loserNames.includes(myName);
   // Игрок сбросил все карты и вышел из партии — он больше не участвует
   // в текущей раздаче, только наблюдает за оставшимися.
   const iAmOut = game.players.find((p) => p.pid === myPid)?.is_out === true;
@@ -1441,7 +1449,7 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
     api.syncTable(game.table, gapLocal, fromPos, takerPos, defenderLocalIdx >= 0 ? defenderLocalIdx : null);
 
     // стол опустел — показываем «БИТО» только если карты действительно отбили
-    if (prevTableLen.current > 0 && game.table.length === 0) {
+    if (prevTableLen.current > 0 && game.table.length === 0 && game.phase !== 'finished') {
       if (tookNow) {
         setTookBanner(ev.taker_name || '');
         setTimeout(() => setTookBanner(null), 1300);
@@ -2799,22 +2807,25 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
               maxWidth: 320,
             }}
           >
-            <div style={{ fontSize: 40 }}>{game.loser === myPid ? '🃏' : '🏆'}</div>
+            <div style={{ fontSize: 40 }}>{iLost ? '🃏' : '🏆'}</div>
             <div
-              style={{
-                fontFamily: "'Cormorant Garamond', serif",
-                fontSize: 26,
-                fontWeight: 700,
-                color: C.ink,
-                margin: '6px 0',
-              }}
+                style={{
+                  fontFamily: "'Cormorant Garamond', serif",
+                  fontSize: 26,
+                  fontWeight: 700,
+                  color: C.ink,
+                  margin: '6px 0',
+                }}
             >
-              {game.loser === myPid ? 'Ты — дурак!' : 'Партия окончена'}
+              {iLost ? 'Ты — дурак!' : 'Партия окончена'}
             </div>
             <div style={{ fontSize: 13, color: C.inkSoft, marginBottom: 16 }}>
-              {game.loser === myPid
-                ? 'Не повезло. Отыграешься в следующей партии.'
-                : `Проиграл ${game.players.find((p) => p.pid === game.loser)?.name || '—'}`}
+              {iLost
+                  ? 'Не повезло. Отыграешься в следующей партии.'
+                  : `Проиграл ${game.players.find((p) => p.pid === game.loser)?.name || '—'}`}
+              {loserNames.length > 1 && (
+                  <div style={{ marginTop: 4 }}>Проиграла пара: {loserNames.join(' и ')}</div>
+              )}
             </div>
             {state.last_event?.kind === 'game_over' && (
               <div
@@ -2980,7 +2991,7 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
       )}
 
       {/* Действия: зависят от того, атакуешь ты или защищаешься */}
-      {!standing && !paused && !finished && !iAmOut && (
+      {!standing && !paused && !finished && !resultPending && !iAmOut && (
         <div
           style={{
             position: 'absolute',
@@ -3157,7 +3168,7 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
         hoverIndex={hoverIndex}
         onCardPointerDown={onCardPointerDown}
         cardRefs={cardRefs}
-        disabled={standing || paused || finished || iAmOut}
+        disabled={standing || paused || finished || resultPending || iAmOut}
         legalKeys={legalKeys}
         iAmDefender={iAmDefender}
         isMobile={isMobile}

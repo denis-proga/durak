@@ -20,6 +20,11 @@ from channels.generic.websocket import AsyncWebsocketConsumer
 # держим канал живым регулярными пингами.
 KEEPALIVE_SECONDS = 25
 
+# Сколько секунд последние карты лежат на столе, прежде чем показать итог.
+# Без этой паузы финальная карта пропадала одновременно с появлением экрана
+# результата — игроки просто не успевали увидеть, чем всё закончилось.
+RESULT_DELAY_SECONDS = 5
+
 from .durak_engine import IllegalMove, Phase
 from .rooms import parse_card, registry
 
@@ -115,6 +120,27 @@ class RoomConsumer(AsyncWebsocketConsumer):
 
         await self.broadcast_state()
 
+        # Партия закончилась — итог посчитан, но показываем его не сразу:
+        # сначала даём карты на столе рассмотреть.
+        if room.pending_result and not room.result_revealed and room.reveal_task is None:
+            room.reveal_task = asyncio.create_task(self._reveal_result_later(room))
+
+    async def _reveal_result_later(self, room) -> None:
+        """Держит последний стол RESULT_DELAY_SECONDS, потом публикует итог партии."""
+        me = asyncio.current_task()
+        try:
+            await asyncio.sleep(RESULT_DELAY_SECONDS)
+            room.result_revealed = True
+            room.last_event = {"kind": "game_over", **(room.pending_result or {})}
+            await self.broadcast_state()
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if room.reveal_task is me:
+                room.reveal_task = None
+
     async def handle_action(self, room, action: str, data: dict) -> None:
         if action == "start":
             room.start_game(self.player_name)
@@ -206,9 +232,11 @@ class RoomConsumer(AsyncWebsocketConsumer):
                     "taker": taker,
                     "taker_name": taker_name,
                 }
+                # результат не публикуем сразу — придержим его в pending
                 result = room.record_result()
                 if result:
-                    room.last_event = {"kind": "game_over", **result}
+                    room.pending_result = result
+                    room.result_revealed = False
             return
 
         if game.all_beaten() and game.everyone_passed():
@@ -229,10 +257,12 @@ class RoomConsumer(AsyncWebsocketConsumer):
             if forced:
                 room.last_event = {"kind": "forced_end", "loser": forced.name}
 
-        # партия могла завершиться — фиксируем результат и вешаем погон
+        # партия могла завершиться — фиксируем результат, но показываем
+        # его только через RESULT_DELAY_SECONDS (см. _reveal_result_later)
         result = room.record_result()
         if result:
-            room.last_event = {"kind": "game_over", **result}
+            room.pending_result = result
+            room.result_revealed = False
 
     # ---------- Рассылка ----------
 

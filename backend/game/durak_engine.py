@@ -13,6 +13,10 @@
   * переводной режим: перевод картой того же достоинства двигает всю пачку в следующую зону
   * показ козыря: козырь того же достоинства можно ПОКАЗАТЬ, не выкладывая —
     перевод засчитывается, карта остаётся в руке. Один раз на игрока за атаку.
+  * ПАРНЫЙ РЕЖИМ: партнёры сидят через одного и играют как одна единица —
+    защищающийся НИКОГДА не может оказаться напарником атакующего, даже если
+    кто-то между ними уже вышел из игры, а партия заканчивается, как только
+    одна команда вышла целиком (либо двое выиграли, либо двое проиграли).
 """
 
 from __future__ import annotations
@@ -159,6 +163,10 @@ class DurakGame:
         # а не проигрышем, и не должен задним числом превращаться в улику.
         self.last_taken_clean: bool = True
         self._bout_had_beat: bool = False
+        # Снимок стола на момент окончания партии. Раньше последняя карта
+        # исчезала мгновенно вместе с экраном результата — теперь клиент
+        # несколько секунд показывает именно этот снимок.
+        self.final_table: list[Slot] = []
         # уникальный id партии — фронт по нему понимает, что стол нужно
         # полностью пересобрать, а не доверять старым ключам слотов
         self.game_id: str = uuid.uuid4().hex[:8]
@@ -188,7 +196,9 @@ class DurakGame:
             for i, p in enumerate(self.players):
                 if p.pid == forced_defender_pid:
                     defender_idx = i
-                    attacker_idx = self._prev_active(defender_idx)
+                    attacker_idx = self._prev_active(
+                        defender_idx, opposing_team_of=self._team_at(defender_idx)
+                    )
                     return attacker_idx, defender_idx
 
         best_idx, best_val = None, None
@@ -197,7 +207,9 @@ class DurakGame:
                 if c.suit == self.trump_suit and (best_val is None or c.value < best_val):
                     best_idx, best_val = i, c.value
         attacker_idx = best_idx if best_idx is not None else 0
-        return attacker_idx, self._next_active(attacker_idx)
+        return attacker_idx, self._next_active(
+            attacker_idx, opposing_team_of=self._team_at(attacker_idx)
+        )
 
     # ---------- Навигация по игрокам ----------
 
@@ -209,21 +221,51 @@ class DurakGame:
     def defender(self) -> Player:
         return self.players[self.defender_index]
 
-    def _next_active(self, index: int) -> int:
+    def _team_at(self, index: int) -> Optional[int]:
+        """Команда игрока по индексу. В обычном режиме — None (ограничения нет)."""
+        if not self.pair_defense:
+            return None
+        return self.players[index].team
+
+    def _next_active(self, index: int, opposing_team_of: Optional[int] = None) -> int:
+        """
+        Следующий активный игрок по кругу.
+
+        Если задан opposing_team_of — игроки ЭТОЙ команды пропускаются. Это и
+        есть лечение бага парного режима: пока все за столом, партнёры сидят
+        через одного и «следующий по кругу» сам собой оказывался соперником.
+        Но стоило одному из пары выйти — следующим активным становился свой же
+        напарник, и команда начинала играть сама против себя.
+        """
         n = len(self.players)
+        fallback = None
         for step in range(1, n + 1):
             cand = (index + step) % n
-            if not self.players[cand].is_out:
-                return cand
-        return index
+            p = self.players[cand]
+            if p.is_out:
+                continue
+            if fallback is None:
+                fallback = cand
+            if opposing_team_of is not None and p.team == opposing_team_of:
+                continue
+            return cand
+        # соперников не осталось вовсе — партия и так вот-вот закончится
+        return fallback if fallback is not None else index
 
-    def _prev_active(self, index: int) -> int:
+    def _prev_active(self, index: int, opposing_team_of: Optional[int] = None) -> int:
         n = len(self.players)
+        fallback = None
         for step in range(1, n + 1):
             cand = (index - step) % n
-            if not self.players[cand].is_out:
-                return cand
-        return index
+            p = self.players[cand]
+            if p.is_out:
+                continue
+            if fallback is None:
+                fallback = cand
+            if opposing_team_of is not None and p.team == opposing_team_of:
+                continue
+            return cand
+        return fallback if fallback is not None else index
 
     def active_players(self) -> list[Player]:
         return [p for p in self.players if not p.is_out]
@@ -249,6 +291,12 @@ class DurakGame:
 
     def are_partners(self, a: Player, b: Player) -> bool:
         return self.pair_defense and a.team is not None and a.team == b.team
+
+    def team_of(self, player: Player) -> list[Player]:
+        """Вся команда игрока, включая его самого. В обычном режиме — он один."""
+        if not self.pair_defense or player.team is None:
+            return [player]
+        return [p for p in self.players if p.team == player.team]
 
     def can_throw_in(self, player: Player) -> bool:
         """
@@ -439,14 +487,21 @@ class DurakGame:
         if card.rank != self.table[0].attack.rank:
             raise IllegalMove("Перевести можно только картой того же достоинства")
 
-        next_defender = self.players[self._next_active(self.defender_index)]
+        # следующий защищающийся считается ПО КОМАНДАМ — иначе в парном режиме
+        # проверка «хватит ли карт» смотрела бы на напарника, а не на соперника
+        next_idx = self._next_active(
+            self.defender_index, opposing_team_of=self._team_at(self.defender_index)
+        )
+        next_defender = self.players[next_idx]
         if len(self.table) + 1 > len(next_defender.hand):
             raise IllegalMove("У следующего игрока не хватает карт, чтобы принять перевод")
 
     def _shift_attack_forward(self) -> None:
         """Перевод: атакующим становится бывший защищающийся, пачка едет в следующую зону."""
         self.attacker_index = self.defender_index
-        self.defender_index = self._next_active(self.defender_index)
+        self.defender_index = self._next_active(
+            self.defender_index, opposing_team_of=self._team_at(self.attacker_index)
+        )
         self.passed.clear()
         self._recalc_bout_limit()
 
@@ -522,6 +577,11 @@ class DurakGame:
         if not self.table:
             raise IllegalMove("Нечего закрывать")
 
+        # Снимок стола ДО того, как карты уедут в отбой или в руку. Если этот
+        # заход окажется последним, клиент несколько секунд покажет именно его —
+        # иначе последняя карта пропадала раньше, чем игрок успевал её увидеть.
+        final_snapshot = [Slot(attack=s.attack, defense=s.defense) for s in self.table]
+
         if self.defender_took:
             taken: list[Card] = []
             for slot in self.table:
@@ -537,8 +597,11 @@ class DurakGame:
             # что не смог, это смешанный заход — на погон он не считается,
             # даже если козырь при взятии вернулся ему в руку.
             self.last_taken_clean = not self._bout_had_beat
-            # взявший пропускает ход: атакует следующий за ним
-            next_attacker = self._next_active(self.defender_index)
+            # взявший пропускает ход: атакует следующий за ним (в парном
+            # режиме — обязательно из ДРУГОЙ команды)
+            next_attacker = self._next_active(
+                self.defender_index, opposing_team_of=self._team_at(self.defender_index)
+            )
         else:
             for slot in self.table:
                 self.discard.append(slot.attack)
@@ -558,13 +621,16 @@ class DurakGame:
         self._update_out_players()
 
         if self._check_game_over():
+            self.final_table = final_snapshot
             return
 
         # если назначенный атакующий вышел из игры — берём следующего активного
         if self.players[next_attacker].is_out:
             next_attacker = self._next_active(next_attacker)
         self.attacker_index = next_attacker
-        self.defender_index = self._next_active(self.attacker_index)
+        self.defender_index = self._next_active(
+            self.attacker_index, opposing_team_of=self._team_at(self.attacker_index)
+        )
         self._recalc_bout_limit()
 
     def _refill_hands(self) -> None:
@@ -619,6 +685,8 @@ class DurakGame:
         for p in self.players:
             if p is not loser:
                 p.is_out = True
+        # тот же снимок, что и в resolve_bout: карты должны полежать на столе
+        self.final_table = [Slot(attack=s.attack, defense=s.defense) for s in self.table]
         if self.table:
             taken = []
             for slot in self.table:
@@ -633,11 +701,41 @@ class DurakGame:
         self.loser = loser
         return loser
 
+    def _pick_loser(self, remaining: list[Player]) -> Optional[Player]:
+        """
+        Кто считается дураком.
+
+        В обычном режиме это единственный оставшийся с картами. В парном
+        проигрывает вся команда, но погон завязан на конкретные забранные
+        карты — поэтому «лицом» проигрыша становится тот, кто забрал последние
+        карты, а если таких нет — у кого их больше на руках.
+        """
+        if not remaining:
+            return None
+        if len(remaining) == 1:
+            return remaining[0]
+        if self.last_taken:
+            taker_pid = self.last_taken[0]
+            for p in remaining:
+                if p.pid == taker_pid:
+                    return p
+        return max(remaining, key=lambda p: len(p.hand))
+
     def _check_game_over(self) -> bool:
         remaining = self.active_players()
+        if self.pair_defense:
+            # Партия окончена, как только одна команда вышла ЦЕЛИКОМ.
+            # Раньше проверялось «остался один игрок», из-за чего два
+            # напарника оставались за столом вдвоём и начинали играть
+            # друг против друга вместо того, чтобы вместе проиграть.
+            if len({p.team for p in remaining}) <= 1:
+                self.phase = Phase.FINISHED
+                self.loser = self._pick_loser(remaining)
+                return True
+            return False
         if len(remaining) <= 1:
             self.phase = Phase.FINISHED
-            self.loser = remaining[0] if remaining else None
+            self.loser = self._pick_loser(remaining)
             return True
         return False
 
@@ -665,6 +763,9 @@ class DurakGame:
             "deck_count": len(self.deck),
             "discard_count": len(self.discard),
             "table": [s.to_dict() for s in self.table],
+            # последний стол партии — комната подменяет им пустой table,
+            # пока держит результат
+            "final_table": [s.to_dict() for s in self.final_table],
             "gap_index": self.gap_index,
             "attacker": self.attacker.pid,
             "defender": self.defender.pid,
