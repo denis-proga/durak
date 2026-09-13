@@ -38,12 +38,18 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
   const socketRef = useRef(null);
   const retryRef = useRef(null);
   const attemptRef = useRef(0);
+  // Сервер может отказать навсегда: ник занят, комната полна, партия уже идёт.
+  // В этих случаях переподключаться бессмысленно — будем долбиться в стену
+  // и получать один и тот же отказ, пока игрок не закроет вкладку.
+  const fatalRef = useRef(false);
   const shouldRun = enabled && code && name;
 
   useEffect(() => {
     if (!shouldRun) return undefined;
 
     let closedByUs = false;
+    // новая попытка с другими параметрами — прошлый фатальный отказ забываем
+    fatalRef.current = false;
 
     const connect = () => {
       const proto = wsProtocol();
@@ -87,7 +93,9 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
           if (msg.last_event) setLastEvent({ ...msg.last_event, at: Date.now() });
         } else if (msg.type === 'error') {
           setError({ message: msg.message, at: Date.now() });
-          // ошибки правил не рвут соединение — просто показываем их игроку
+          // ошибки правил не рвут соединение — просто показываем их игроку,
+          // а вот fatal означает, что нас сюда не пустят в принципе
+          if (msg.fatal) fatalRef.current = true;
         }
       };
 
@@ -95,7 +103,7 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
 
       ws.onclose = () => {
         setStatus('closed');
-        if (!closedByUs) {
+        if (!closedByUs && !fatalRef.current) {
           // Связь могла оборваться (телефон заснул, Wi-Fi мигнул, сменилась сеть).
           // Пробуем снова с нарастающей паузой, чтобы не забивать сервер.
           attemptRef.current = Math.min(attemptRef.current + 1, 6);
@@ -125,6 +133,8 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
   const actions = {
     start: () => send({ action: 'start' }),
     restart: () => send({ action: 'restart' }),
+    // смена персонажа в лобби — сервер отклонит, если его уже взяли
+    setChar: (char) => send({ action: 'set_char', char }),
     attack: (card) => send({ action: 'attack', card }),
     defend: (card, slot) => send({ action: 'defend', card, slot }),
     translate: (card) => send({ action: 'translate', card }),

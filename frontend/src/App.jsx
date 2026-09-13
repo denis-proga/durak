@@ -601,11 +601,13 @@ export default function DurakApp() {
   if (state.in_lobby) {
     return (
       <LobbyScreen
-        state={state}
-        myName={nickname}
-        error={error}
-        onStart={actions.start}
-        onBack={() => setScreen('login')}
+          state={state}
+          myName={nickname}
+          myPid={state.me}
+          onPickChar={actions.setChar}
+          error={error}
+          onStart={actions.start}
+          onBack={() => setScreen('login')}
       />
     );
   }
@@ -651,7 +653,7 @@ function ConnectingScreen({ status, error, code, onBack }) {
 }
 
 // ============ ЛОББИ ============
-function LobbyScreen({ state, myName, error, onStart, onBack }) {
+function LobbyScreen({ state, myName, myPid, onPickChar, error, onStart, onBack }) {
   const { lobby } = state;
   const isHost = lobby.host.trim().toLowerCase() === myName.trim().toLowerCase();
 
@@ -733,6 +735,45 @@ function LobbyScreen({ state, myName, error, onStart, onBack }) {
             Ждём игрока…
           </div>
         ))}
+      </div>
+
+      <div style={{ margin: '18px 0 8px', fontSize: 12, fontWeight: 600, color: C.inkSoft }}>
+        Твой персонаж
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 7 }}>
+        {CHARACTERS.map((ch) => {
+          const owner = lobby.seats.find((s) => s.char_id === ch.id);
+          const mine = owner && owner.pid === myPid;
+          const taken = owner && !mine;
+          return (
+              <button
+                  key={ch.id}
+                  disabled={taken}
+                  onClick={() => !taken && !mine && onPickChar(ch.id)}
+                  title={taken ? `Уже выбрал ${owner.name}` : ch.name}
+                  style={{
+                    padding: '9px 4px 7px',
+                    borderRadius: 9,
+                    border: `2px solid ${mine ? C.gold : 'rgba(26,20,16,0.15)'}`,
+                    background: mine ? 'rgba(201,162,39,0.18)' : '#FBF6E9',
+                    cursor: taken ? 'not-allowed' : 'pointer',
+                    opacity: taken ? 0.35 : 1,
+                    filter: taken ? 'grayscale(1)' : 'none',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontFamily: "'Inter', sans-serif",
+                  }}
+              >
+                <AvatarPortrait char={ch} />
+                <span style={{ fontSize: 11, fontWeight: 700, color: C.ink }}>{ch.name}</span>
+                <span style={{ fontSize: 9, color: taken ? '#8C1F28' : C.inkSoft }}>
+                {taken ? `занят · ${owner.name}` : mine ? 'твой' : ch.origin}
+              </span>
+              </button>
+          );
+        })}
       </div>
 
       {(lobby.games_played || 0) > 0 && (
@@ -930,7 +971,7 @@ function LoginScreen({
 }) {
   const { isMobile } = useViewport();
   const canSubmit = nickname.trim().length > 0 && (mode === 'create' || joinCode.trim().length > 0);
-  const canPair = playerCount >= 4;
+  const canPair = playerCount === 4 || playerCount === 6;
 
   return (
     <div
@@ -1074,7 +1115,10 @@ function LoginScreen({
                 {[2, 3, 4, 5, 6].map((n) => (
                   <button
                     key={n}
-                    onClick={() => setPlayerCount(n)}
+                    onClick={() => {
+                      setPlayerCount(n);
+                      if (n !== 4 && n !== 6) setPairDefense(false);
+                    }}
                     style={{
                       flex: 1,
                       padding: '10px 0',
@@ -1137,7 +1181,7 @@ function LoginScreen({
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600, color: C.ink }}>Парная отбивка</div>
                 <div style={{ fontSize: 11, color: C.inkSoft }}>
-                  {canPair ? 'Доступно при 4–6 игроках' : 'Нужно минимум 4 игрока'}
+                  {canPair ? 'Доступно при 4 или 6 игроках' : 'Только 4 или 6 — пары сидят через одного'}
                 </div>
               </div>
               <div

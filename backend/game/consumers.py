@@ -152,6 +152,11 @@ class RoomConsumer(AsyncWebsocketConsumer):
             room.last_event = {"kind": "restart"}
             return
 
+        if action == "set_char":
+            room.set_character(self.pid, (data.get("char") or "")[:20])
+            room.last_event = {"kind": "char", "name": self.player_name}
+            return
+
         if action in ("ping", "pong"):
             # клиент подтвердил, что жив — замеряем задержку
             sent = data.get("t")

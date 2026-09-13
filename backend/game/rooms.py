@@ -33,6 +33,10 @@ from .durak_engine import Card, DurakGame, IllegalMove
 LADDER = ["6", "7", "8", "9", "10", "J", "Q", "K", "A"]
 QUEEN_OF_SPADES = ("Q", "♠")
 
+# Персонажи за столом. Список должен совпадать с CHARACTERS в App.jsx —
+# сервер следит, чтобы двое не сели под одним и тем же лицом.
+CHARACTER_IDS = ["amir", "mei", "oksana", "jack", "lukas", "lucia"]
+
 RANK_TITLES = [
     "Чистый погон",      # 0
     "Ефрейтор",          # 1 — 6
@@ -154,10 +158,42 @@ class Room:
     def seat_by_pid(self, pid: str) -> Optional[Seat]:
         return next((s for s in self.seats if s.pid == pid), None)
 
+    def _free_char(self, wanted: str, exclude_pid: Optional[str] = None) -> str:
+        """Желаемый персонаж, если он свободен, иначе первый незанятый."""
+        taken = {s.char_id for s in self.seats if s.pid != exclude_pid}
+        if wanted and wanted in CHARACTER_IDS and wanted not in taken:
+            return wanted
+        for cid in CHARACTER_IDS:
+            if cid not in taken:
+                return cid
+        return wanted or CHARACTER_IDS[0]
+
+    def set_character(self, pid: str, char_id: str) -> None:
+        """Смена персонажа в лобби. Занятого взять нельзя."""
+        if self.game is not None:
+            raise IllegalMove("Персонажа можно менять только до начала партии")
+        if char_id not in CHARACTER_IDS:
+            raise IllegalMove("Неизвестный персонаж")
+        seat = self.seat_by_pid(pid)
+        if not seat:
+            return
+        if any(s.char_id == char_id for s in self.seats if s.pid != pid):
+            raise IllegalMove("Этого персонажа уже взяли")
+        seat.char_id = char_id
+
     def join(self, name: str, char_id: str, channel: str) -> Seat:
         """Занять место или вернуться на своё после обрыва связи."""
         existing = self.seat_by_name(name)
         if existing:
+            # Владелец ника всё ещё на связи — значит это ДРУГОЙ человек с тем
+            # же именем. Пускать нельзя: переподключение сделано по имени, и он
+            # занял бы чужое место вместе с картами, вышвырнув первого из партии.
+            if existing.connected:
+                raise IllegalMove(
+                    f"Ник «{existing.name}» уже занят в этой комнате — выбери другой"
+                )
+            # Место закреплено за ником, но связи нет — это возвращение
+            # после обрыва, отдаём карты обратно. Персонажа не меняем.
             existing.connected = True
             existing.channel = channel
             existing.disconnected_at = None
@@ -170,7 +206,14 @@ class Room:
         if len(self.seats) >= self.max_players:
             raise IllegalMove("В комнате нет свободных мест")
 
-        seat = Seat(pid=f"seat{len(self.seats)}", name=name, char_id=char_id, channel=channel)
+        # Персонаж при коллизии подменяется молча — человек не виноват, что
+        # кто-то успел раньше, а поменять его он сможет в лобби.
+        seat = Seat(
+            pid=f"seat{len(self.seats)}",
+            name=name,
+            char_id=self._free_char(char_id),
+            channel=channel,
+        )
         self.seats.append(seat)
         return seat
 
@@ -245,6 +288,11 @@ class Room:
             raise IllegalMove("Начать партию может только создатель комнаты")
         if len(self.seats) < 2:
             raise IllegalMove("Нужно минимум 2 игрока")
+        # Пары сидят через одного, поэтому состав может быть только 4 или 6.
+        # Раньше движок молча откатывался в обычный режим, и никто не понимал,
+        # почему включённая парная отбивка не работает.
+        if self.pair_defense and len(self.seats) not in (4, 6):
+            raise IllegalMove("Парная отбивка возможна только вчетвером или вшестером")
 
         self._cancel_reveal()
         self.result_recorded = False
@@ -262,6 +310,10 @@ class Room:
         alive = [s for s in self.seats if s.connected]
         if len(alive) < 2:
             raise IllegalMove("Для новой партии нужно минимум 2 игрока на связи")
+        if self.pair_defense and len(alive) not in (4, 6):
+            raise IllegalMove(
+                "Для парной игры нужно ровно 4 или 6 человек на связи"
+            )
         self.seats = alive
         for i, s in enumerate(self.seats):
             s.pid = f"seat{i}"
