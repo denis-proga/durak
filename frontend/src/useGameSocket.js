@@ -92,7 +92,7 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
           setState(msg);
           if (msg.last_event) setLastEvent({ ...msg.last_event, at: Date.now() });
         } else if (msg.type === 'error') {
-          setError({ message: msg.message, at: Date.now() });
+          setError({ message: msg.message, at: Date.now(), fatal: !!msg.fatal });
           // ошибки правил не рвут соединение — просто показываем их игроку,
           // а вот fatal означает, что нас сюда не пустят в принципе
           if (msg.fatal) fatalRef.current = true;

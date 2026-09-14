@@ -181,19 +181,28 @@ class Room:
             raise IllegalMove("Этого персонажа уже взяли")
         seat.char_id = char_id
 
+    def _unique_name(self, name: str) -> str:
+        """
+        Ник, не пересекающийся с уже занятыми: Denys → Denys(1) → Denys(2)…
+        Отказывать нельзя — ник это ключ переподключения, и отказ мешал бы
+        вернуться после обрыва. Переименование решает обе задачи сразу.
+        """
+        base = (name or "").strip() or "Игрок"
+        taken = {s.name.strip().lower() for s in self.seats}
+        if base.lower() not in taken:
+            return base
+        for i in range(1, 32):
+            candidate = f"{base}({i})"
+            if candidate.lower() not in taken:
+                return candidate
+        return f"{base}({len(self.seats) + 1})"
+
     def join(self, name: str, char_id: str, channel: str) -> Seat:
         """Занять место или вернуться на своё после обрыва связи."""
         existing = self.seat_by_name(name)
-        if existing:
-            # Владелец ника всё ещё на связи — значит это ДРУГОЙ человек с тем
-            # же именем. Пускать нельзя: переподключение сделано по имени, и он
-            # занял бы чужое место вместе с картами, вышвырнув первого из партии.
-            if existing.connected:
-                raise IllegalMove(
-                    f"Ник «{existing.name}» уже занят в этой комнате — выбери другой"
-                )
-            # Место закреплено за ником, но связи нет — это возвращение
-            # после обрыва, отдаём карты обратно. Персонажа не меняем.
+        # Место закреплено за этим ником и владелец НЕ на связи — это
+        # возвращение после обрыва. Отдаём карты обратно, персонажа не меняем.
+        if existing and not existing.connected:
             existing.connected = True
             existing.channel = channel
             existing.disconnected_at = None
@@ -201,6 +210,8 @@ class Room:
                 self.game.set_connected(existing.pid, True)
             return existing
 
+        # Иначе это новый человек. Если ник совпал с тем, кто сейчас на связи,
+        # он получит Denys(1) — иначе занял бы чужое место вместе с картами.
         if self.game is not None:
             raise IllegalMove("Партия уже идёт — дождитесь её окончания")
         if len(self.seats) >= self.max_players:
@@ -210,7 +221,7 @@ class Room:
         # кто-то успел раньше, а поменять его он сможет в лобби.
         seat = Seat(
             pid=f"seat{len(self.seats)}",
-            name=name,
+            name=self._unique_name(name),
             char_id=self._free_char(char_id),
             channel=channel,
         )

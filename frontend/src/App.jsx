@@ -634,7 +634,10 @@ function ConnectingScreen({ status, error, code, onBack }) {
       <p style={{ color: C.inkSoft, fontSize: 13, marginTop: 8 }}>
         {status === 'connecting' && 'Подключаемся к серверу…'}
         {status === 'open' && 'Соединение установлено, ждём данные…'}
-        {status === 'closed' && 'Связь потеряна, пробуем переподключиться…'}
+        {status === 'closed' &&
+            (error?.fatal
+                ? 'Не удалось войти в комнату'
+                : 'Связь потеряна, пробуем переподключиться…')}
         {status === 'error' && 'Не удалось подключиться к серверу'}
       </p>
       {fatal && (
@@ -655,7 +658,9 @@ function ConnectingScreen({ status, error, code, onBack }) {
 // ============ ЛОББИ ============
 function LobbyScreen({ state, myName, myPid, onPickChar, error, onStart, onBack }) {
   const { lobby } = state;
-  const isHost = lobby.host.trim().toLowerCase() === myName.trim().toLowerCase();
+  const mySeat = lobby.seats.find((s) => s.pid === state.me);
+  const isHost =
+      !!mySeat && mySeat.name.trim().toLowerCase() === lobby.host.trim().toLowerCase();
 
   const copyCode = () => {
     navigator.clipboard?.writeText(lobby.code);
@@ -782,7 +787,7 @@ function LobbyScreen({ state, myName, myPid, onPickChar, error, onStart, onBack 
         </div>
       )}
 
-      {error && (
+      {error && Date.now() - error.at < 6000 && (
         <p style={{ color: '#C0392B', fontSize: 12, marginTop: 12, textAlign: 'center' }}>
           {error.message}
         </p>

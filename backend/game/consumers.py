@@ -63,6 +63,10 @@ class RoomConsumer(AsyncWebsocketConsumer):
             return
 
         self.pid = seat.pid
+        # Сервер мог переименовать игрока (Denys → Denys(1)), если ник совпал
+        # с уже сидящим за столом. Дальше по коду имя используется для проверки
+        # хоста и подписей событий, поэтому берём именно то, что выдало место.
+        self.player_name = seat.name
         await self.channel_layer.group_add(self.group, self.channel_name)
 
         self.room.last_event = {"kind": "join", "name": self.player_name}
