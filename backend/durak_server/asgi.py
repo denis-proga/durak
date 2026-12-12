@@ -11,6 +11,8 @@
 import os
 
 from channels.routing import ProtocolTypeRouter, URLRouter
+from channels.security.websocket import OriginValidator
+from django.conf import settings
 from django.core.asgi import get_asgi_application
 from django.urls import re_path
 
@@ -23,7 +25,7 @@ def _websocket_router():
     """Импортируем consumers только в момент первого обращения."""
     from game import consumers
 
-    return URLRouter(
+    router = URLRouter(
         [
             re_path(
                 r"^ws/room/(?P<code>[A-Za-z0-9]{4,8})/$",
@@ -31,6 +33,7 @@ def _websocket_router():
             )
         ]
     )
+    return OriginValidator(router, settings.ALLOWED_ORIGINS) if settings.ALLOWED_ORIGINS else router
 
 
 class LazyWebsocketRouter:
@@ -48,8 +51,6 @@ class LazyWebsocketRouter:
 application = ProtocolTypeRouter(
     {
         "http": django_asgi_app,
-        # Без AllowedHostsOriginValidator — фронт крутится на другом порту,
-        # а для локального теста так удобнее. На проде валидатор стоит вернуть.
         "websocket": LazyWebsocketRouter(),
     }
 )

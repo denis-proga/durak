@@ -1,16 +1,37 @@
-# React + Vite
+# Durak Online
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+## Локальный запуск
 
-Currently, two official plugins are available:
+Из корня репозитория запусти Django на Python 3.12. Затем в отдельной оболочке запусти Vite из каталога frontend.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+    python -m pip install -r backend/requirements.txt
+    python backend/manage.py runserver 127.0.0.1:8000
 
-## React Compiler
+    cd frontend
+    npm ci
+    npm run dev
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Для другого порта сервера передай Vite переменную VITE_WS_PORT. Стандартные проверки запускаются из корня проекта.
 
-## Expanding the ESLint configuration
+    python -B -X utf8 backend/game/test_engine.py
+    python -B -X utf8 backend/test_integration.py
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Сессии и сохранение
+
+Гостевой профиль принадлежит браузеру и адресу сайта. Для проверки двух игроков на одном компьютере используй два независимых профиля браузера либо два адреса локального клиента, например localhost и 127.0.0.1. Если открыт один профиль и один адрес, новая вкладка может продолжить ту же партию с того же места.
+
+Сервер создаёт backend/durak-rooms.sqlite3 при первом входе. DURAK_ROOM_DB задаёт путь к отдельной базе. Каталог файла должен быть доступен на запись серверному процессу. Интеграционный тест сам создаёт временную базу.
+
+Для опубликованной версии задай VITE_SERVER_URL как HTTPS-адрес сервера при сборке фронтенда. На сервере задай ALLOWED_ORIGINS с HTTPS-адресами фронтенда. Используй один процесс Daphne и назначь DURAK_ROOM_DB путь на постоянном томе. Файловая система бесплатного веб-сервиса Render стирается при остановке процесса или деплое. [Документация Render](https://render.com/docs/free)
+
+Клиент и сервер обновляй вместе, когда за столами нет активных партий. Старый клиент использует другой протокол подключения, а партии прежнего сервера существовали только в его памяти.
+
+## 3D-ресурсы
+
+Шесть моделей персонажей поставляются вместе с игрой в public/avatars. В файле THIRD_PARTY_NOTICES.md указана лицензия Microsoft Rocketbox. Подготовленные модели содержат выбранный комплект одежды, скелет, ограниченный набор мимики и текстуры WebP. Сцену и модели браузер загружает при входе за стол.
+
+Для повторной подготовки скачай исходные GLB, перечисленные в frontend/scripts/prepareAvatars.mjs, соответствующие портреты из models/thumbs и THIRD_PARTY_NOTICES.md из Avatar Studio в отдельную локальную папку. Установи в неё пакеты @gltf-transform/core, @gltf-transform/extensions, @gltf-transform/functions, sharp и meshoptimizer. Из корня репозитория передай скрипту путь к этой папке.
+
+    node frontend/scripts/prepareAvatars.mjs .venv/durak-avatar-source
+
+Исходники моделей и их преобразование доступны в [Avatar Studio](https://github.com/memoriesrohit/avatar-studio). Оригинальные модели распространяются по лицензии MIT. [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox)

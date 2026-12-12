@@ -6,6 +6,7 @@ __pycache__/
 venv/
 env/
 db.sqlite3
+durak-rooms.sqlite3*
 
 # --- Node / фронтенд ---
 node_modules/

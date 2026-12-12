@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 venv/
 .env
+durak-rooms.sqlite3*
 .idea/
 .git/
 test_integration.py

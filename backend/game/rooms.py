@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import threading
+import uuid
+from contextlib import contextmanager
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -119,6 +121,7 @@ class Seat:
     pid: str          # стабильный идентификатор места
     name: str         # ник игрока
     char_id: str      # выбранный персонаж
+    resume_key: str = field(default="", repr=False)
     connected: bool = True
     channel: Optional[str] = None  # имя канала WebSocket
     disconnected_at: Optional[float] = None  # когда пропала связь
@@ -128,32 +131,32 @@ class Seat:
 class Room:
     code: str
     host_name: str
+    host_pid: Optional[str] = None
     max_players: int = 4
     translatable: bool = True
     pair_defense: bool = False
     seats: list[Seat] = field(default_factory=list)
     game: Optional[DurakGame] = None
     last_event: Optional[dict] = None
-    # Статистика сессии. Ключи — ники, чтобы данные пережили переподключения.
+    motion_event: Optional[dict] = None
+    # Статистика сессии. Ключи — стабильные идентификаторы мест.
     losses: dict[str, int] = field(default_factory=dict)
-    # Ступень лестницы погонов. Ключ — результат _level_key():
-    # в обычном режиме это ник, в парном — общий ключ команды.
+    # Ступень лестницы погонов. Ключ — игрок или состав команды.
     levels: dict[str, int] = field(default_factory=dict)
     games_played: int = 0
     result_recorded: bool = False
     # Проигравший прошлой партии — по правилам следующую он открывает сам.
-    last_loser_name: Optional[str] = None
+    last_loser_pid: Optional[str] = None
     # Итог посчитан, но ещё не показан: несколько секунд держим карты на столе,
     # чтобы последний ход не исчезал одновременно с появлением экрана результата.
     pending_result: Optional[dict] = None
     result_revealed: bool = False
+    result_reveal_at: Optional[float] = None
     reveal_task: Any = field(default=None, repr=False, compare=False)
+    revision: int = 0
+    recent_commands: dict[str, list[str]] = field(default_factory=dict)
 
     # ---------- Лобби ----------
-
-    def seat_by_name(self, name: str) -> Optional[Seat]:
-        lowered = name.strip().lower()
-        return next((s for s in self.seats if s.name.strip().lower() == lowered), None)
 
     def seat_by_pid(self, pid: str) -> Optional[Seat]:
         return next((s for s in self.seats if s.pid == pid), None)
@@ -181,28 +184,10 @@ class Room:
             raise IllegalMove("Этого персонажа уже взяли")
         seat.char_id = char_id
 
-    def _unique_name(self, name: str) -> str:
-        """
-        Ник, не пересекающийся с уже занятыми: Denys → Denys(1) → Denys(2)…
-        Отказывать нельзя — ник это ключ переподключения, и отказ мешал бы
-        вернуться после обрыва. Переименование решает обе задачи сразу.
-        """
-        base = (name or "").strip() or "Игрок"
-        taken = {s.name.strip().lower() for s in self.seats}
-        if base.lower() not in taken:
-            return base
-        for i in range(1, 32):
-            candidate = f"{base}({i})"
-            if candidate.lower() not in taken:
-                return candidate
-        return f"{base}({len(self.seats) + 1})"
-
-    def join(self, name: str, char_id: str, channel: str) -> Seat:
+    def join(self, name: str, char_id: str, channel: str, resume_key: str, *, resume_only: bool = False) -> Seat:
         """Занять место или вернуться на своё после обрыва связи."""
-        existing = self.seat_by_name(name)
-        # Место закреплено за этим ником и владелец НЕ на связи — это
-        # возвращение после обрыва. Отдаём карты обратно, персонажа не меняем.
-        if existing and not existing.connected:
+        existing = next((s for s in self.seats if s.resume_key == resume_key), None)
+        if existing:
             existing.connected = True
             existing.channel = channel
             existing.disconnected_at = None
@@ -210,8 +195,8 @@ class Room:
                 self.game.set_connected(existing.pid, True)
             return existing
 
-        # Иначе это новый человек. Если ник совпал с тем, кто сейчас на связи,
-        # он получит Denys(1) — иначе занял бы чужое место вместе с картами.
+        if resume_only:
+            raise IllegalMove("Сохранённое место недоступно")
         if self.game is not None:
             raise IllegalMove("Партия уже идёт — дождитесь её окончания")
         if len(self.seats) >= self.max_players:
@@ -220,15 +205,19 @@ class Room:
         # Персонаж при коллизии подменяется молча — человек не виноват, что
         # кто-то успел раньше, а поменять его он сможет в лобби.
         seat = Seat(
-            pid=f"seat{len(self.seats)}",
-            name=self._unique_name(name),
+            pid=uuid.uuid4().hex,
+            name=name,
             char_id=self._free_char(char_id),
+            resume_key=resume_key,
             channel=channel,
         )
         self.seats.append(seat)
+        if self.host_pid is None:
+            self.host_pid = seat.pid
+            self.host_name = seat.name
         return seat
 
-    def leave(self, pid: str) -> None:
+    def leave(self, pid: str, *, release_lobby_seat: bool = False) -> None:
         seat = self.seat_by_pid(pid)
         if not seat:
             return
@@ -238,9 +227,12 @@ class Room:
         if self.game:
             # партия ставится на паузу — место сохраняется за игроком
             self.game.set_connected(pid, False)
-        else:
-            # игра ещё не началась — просто освобождаем место
+        elif release_lobby_seat:
             self.seats = [s for s in self.seats if s.pid != pid]
+            if self.host_pid == pid:
+                host = next((s for s in self.seats if s.connected), self.seats[0] if self.seats else None)
+                self.host_pid = host.pid if host else None
+                self.host_name = host.name if host else ""
 
     @property
     def is_empty(self) -> bool:
@@ -248,7 +240,9 @@ class Room:
 
     @property
     def can_start(self) -> bool:
-        return self.game is None and 2 <= len(self.seats) <= 6
+        count = len(self.seats)
+        return (self.game is None and 2 <= count <= 6 and (not self.pair_defense or count in (4, 6))
+                and all(s.connected for s in self.seats))
 
     # ---------- Команды (парный режим) ----------
 
@@ -256,29 +250,28 @@ class Room:
         """Парный режим реально работает только при 4 или 6 игроках — как в движке."""
         return self.pair_defense and len(self.seats) in (4, 6)
 
-    def team_names(self, name: str) -> list[str]:
+    def team_seats(self, pid: str) -> list[Seat]:
         """
         Все ники команды игрока. Партнёры сидят через одного, поэтому команда —
         это места одной чётности. В обычном режиме команда состоит из него одного.
         """
-        if not self._pairs_active():
-            return [name]
-        lowered = name.strip().lower()
         idx = next(
-            (i for i, s in enumerate(self.seats) if s.name.strip().lower() == lowered),
+            (i for i, s in enumerate(self.seats) if s.pid == pid),
             None,
         )
         if idx is None:
-            return [name]
-        return [s.name for i, s in enumerate(self.seats) if i % 2 == idx % 2]
+            return []
+        if not self._pairs_active():
+            return [self.seats[idx]]
+        return [s for i, s in enumerate(self.seats) if i % 2 == idx % 2]
 
-    def _level_key(self, name: str) -> str:
+    def _level_key(self, pid: str) -> str:
         """
         Ключ лестницы погонов: личный в обычном режиме, ОБЩИЙ НА КОМАНДУ в парном.
         Благодаря общему ключу следующую ступень может подцепить любой из
         напарников — лестница у пары одна на двоих.
         """
-        return "|".join(sorted(n.strip().lower() for n in self.team_names(name)))
+        return "|".join(sorted(s.pid for s in self.team_seats(pid)))
 
     # ---------- Партия ----------
 
@@ -292,13 +285,15 @@ class Room:
             except Exception:  # noqa: BLE001
                 pass
 
-    def start_game(self, by_name: str) -> None:
+    def start_game(self, by_pid: str) -> None:
         if self.game is not None:
             raise IllegalMove("Партия уже начата")
-        if by_name.strip().lower() != self.host_name.strip().lower():
+        if by_pid != self.host_pid:
             raise IllegalMove("Начать партию может только создатель комнаты")
         if len(self.seats) < 2:
             raise IllegalMove("Нужно минимум 2 игрока")
+        if any(not s.connected for s in self.seats):
+            raise IllegalMove("Дождитесь подключения всех игроков")
         # Пары сидят через одного, поэтому состав может быть только 4 или 6.
         # Раньше движок молча откатывался в обычный режим, и никто не понимал,
         # почему включённая парная отбивка не работает.
@@ -309,6 +304,7 @@ class Room:
         self.result_recorded = False
         self.pending_result = None
         self.result_revealed = False
+        self.result_reveal_at = None
         self.game = DurakGame(
             players=[(s.pid, s.name) for s in self.seats],
             translatable=self.translatable,
@@ -326,12 +322,11 @@ class Room:
                 "Для парной игры нужно ровно 4 или 6 человек на связи"
             )
         self.seats = alive
-        for i, s in enumerate(self.seats):
-            s.pid = f"seat{i}"
         self._cancel_reveal()
         self.result_recorded = False
         self.pending_result = None
         self.result_revealed = False
+        self.result_reveal_at = None
         self.game = DurakGame(
             players=[(s.pid, s.name) for s in self.seats],
             translatable=self.translatable,
@@ -345,9 +340,9 @@ class Room:
         то есть ЗАЩИЩАЕТСЯ первым в новой партии. Если его уже нет за столом,
         играем обычным порядком (младший козырь).
         """
-        if not self.last_loser_name:
+        if not self.last_loser_pid:
             return None
-        seat = self.seat_by_name(self.last_loser_name)
+        seat = self.seat_by_pid(self.last_loser_pid)
         return seat.pid if seat else None
 
     # ---------- Статистика и погоны ----------
@@ -374,16 +369,17 @@ class Room:
         name = seat.name if seat else loser.name
 
         # Проигрывает вся команда: либо двое выиграли, либо двое проиграли.
-        team = self.team_names(name)
-        for n in team:
-            self.losses[n] = self.losses.get(n, 0) + 1
-        self.last_loser_name = name
-        key = self._level_key(name)
+        team = self.team_seats(loser.pid)
+        for member in team:
+            self.losses[member.pid] = self.losses.get(member.pid, 0) + 1
+        self.last_loser_pid = loser.pid
+        key = self._level_key(loser.pid)
 
         result = {
             "loser": name,
-            "losers": team,
-            "losses": self.losses[name],
+            "losers": [s.name for s in team],
+            "loser_pids": [s.pid for s in team],
+            "losses": self.losses[loser.pid],
             "epaulette_awarded": False,
         }
 
@@ -435,7 +431,7 @@ class Room:
         for i, s in enumerate(self.seats):
             # в парном режиме ступень читается по КОМАНДНОМУ ключу,
             # поэтому у обоих напарников отображается одно звание
-            level = self.levels.get(self._level_key(s.name), 0)
+            level = self.levels.get(self._level_key(s.pid), 0)
             rows.append(
                 {
                     "pid": s.pid,
@@ -443,7 +439,7 @@ class Room:
                     "char_id": s.char_id,
                     "connected": s.connected,
                     "team": (i % 2) if pairs else None,
-                    "losses": self.losses.get(s.name, 0),
+                    "losses": self.losses.get(s.pid, 0),
                     **epaulette_for(level),
                 }
             )
@@ -481,6 +477,7 @@ class Room:
         lobby = {
             "code": self.code,
             "host": self.host_name,
+            "host_pid": self.host_pid,
             "max_players": self.max_players,
             "started": self.game is not None,
             "can_start": self.can_start,
@@ -503,7 +500,8 @@ class Room:
         }
 
         if self.game is None:
-            return {"type": "state", "in_lobby": True, "lobby": lobby, "game": None, "me": pid}
+            return {"type": "state", "in_lobby": True, "lobby": lobby, "game": None, "me": pid,
+                    "revision": self.revision}
 
         game_state = self.game.state_for(pid)
         # подмешиваем выбранных персонажей к игрокам
@@ -526,6 +524,8 @@ class Room:
             "game": game_state,
             "me": pid,
             "last_event": self.last_event,
+            "motion_event": self.motion_event,
+            "revision": self.revision,
         }
 
 
@@ -535,6 +535,45 @@ class RoomRegistry:
     def __init__(self) -> None:
         self._rooms: dict[str, Room] = {}
         self._lock = threading.RLock()
+        self._storage = None
+
+    @property
+    def storage(self):
+        if self._storage is None:
+            from django.conf import settings
+            from .room_storage import RoomStorage
+
+            self._storage = RoomStorage(settings.ROOM_STORAGE_PATH)
+        return self._storage
+
+    @contextmanager
+    def change(self, room):
+        from .room_storage import decode_room, encode_room
+
+        previous = encode_room(room)
+        channels = {seat.pid: seat.channel for seat in room.seats}
+        task = room.reveal_task
+        try:
+            yield
+            room.revision += 1
+            self.storage.save(room)
+        except Exception:
+            restored = decode_room(previous)
+            for seat in restored.seats:
+                seat.channel = channels[seat.pid]
+            if task and not task.done() and not task.cancelling():
+                restored.reveal_task = task
+            vars(room).update(vars(restored))
+            raise
+
+    def find(self, code: str) -> Optional[Room]:
+        with self._lock:
+            room = self._rooms.get(code)
+            if room is None:
+                room = self.storage.load(code)
+                if room is not None:
+                    self._rooms[code] = room
+            return room
 
     def get_or_create(
         self,
@@ -545,7 +584,7 @@ class RoomRegistry:
         pair_defense: bool = False,
     ) -> Room:
         with self._lock:
-            room = self._rooms.get(code)
+            room = self.find(code)
             if room is None:
                 room = Room(
                     code=code,
@@ -561,10 +600,10 @@ class RoomRegistry:
         with self._lock:
             return self._rooms.get(code)
 
-    def drop_if_empty(self, code: str) -> None:
+    def evict_if_idle(self, code: str) -> None:
         with self._lock:
             room = self._rooms.get(code)
-            if room and room.is_empty:
+            if room and room.is_empty and room.reveal_task is None:
                 del self._rooms[code]
 
     def stats(self) -> dict:

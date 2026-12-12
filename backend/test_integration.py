@@ -6,6 +6,9 @@
 import asyncio
 import json
 import os
+import secrets
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import django
 
@@ -13,8 +16,10 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "durak_server.settings")
 django.setup()
 
 from channels.testing import WebsocketCommunicator  # noqa: E402
+from django.test import override_settings  # noqa: E402
 
 from durak_server.asgi import application  # noqa: E402
+from game.consumers import registry  # noqa: E402
 
 results = []
 
@@ -24,12 +29,12 @@ def check(name, ok):
     print(f"{'✓' if ok else '✗'} {name}")
 
 
-async def connect(code, name, char="jack", **params):
-    qs = f"name={name}&char={char}"
-    for k, v in params.items():
-        qs += f"&{k}={v}"
-    comm = WebsocketCommunicator(application, f"/ws/room/{code}/?{qs}")
+async def connect(code, name, char="jack", *, token=None, mode="join", **params):
+    comm = WebsocketCommunicator(application, f"/ws/room/{code}/")
     connected, _ = await comm.connect()
+    if connected:
+        await send(comm, {"action": "join", "mode": mode, "token": token or secrets.token_hex(32),
+                          "name": name, "char": char, **params})
     return comm, connected
 
 
@@ -55,18 +60,21 @@ async def drain(comm, n=6):
 
 
 async def send(comm, payload):
+    if payload.get("action") not in ("join", "pong") and "command_id" not in payload:
+        payload = {**payload, "command_id": secrets.token_hex(16)}
     await comm.send_to(text_data=json.dumps(payload))
 
 
 async def main():
     print("=== Подключение и лобби ===")
-    a, ok_a = await connect("TEST01", "Денис")
+    a_key, b_key = secrets.token_hex(32), secrets.token_hex(32)
+    a, ok_a = await connect("TEST01", "Денис", token=a_key, mode="create")
     check("первый игрок подключился", ok_a)
     st = await recv(a)
     check("пришло состояние лобби", st["in_lobby"] is True)
     check("создатель комнаты — первый вошедший", st["lobby"]["host"] == "Денис")
 
-    b, ok_b = await connect("TEST01", "Максим", char="mei")
+    b, ok_b = await connect("TEST01", "Максим", char="mei", token=b_key)
     check("второй игрок подключился", ok_b)
     await drain(a)
     st_b = await drain(b)
@@ -170,6 +178,15 @@ async def main():
     check("колода уменьшилась после добора", s_att["game"]["deck_count"] < 24)
 
     print("\n=== Обрыв связи ставит партию на паузу ===")
+    next_attacker, next_state = (
+        (att_comm, s_att) if s_att["game"]["attacker"] == s_att["me"] else (def_comm, s_def)
+    )
+    attack_command = {"action": "attack", "card": next_state["game"]["my_hand"][0],
+                      "command_id": secrets.token_hex(16), "game_id": next_state["game"]["game_id"]}
+    await send(next_attacker, attack_command)
+    await drain(a)
+    before_disconnect = await drain(b)
+    check("перед обрывом на столе есть сыгранная карта", len(before_disconnect["game"]["table"]) == 1)
     await b.disconnect()
     await asyncio.sleep(0.3)
     s_pause = await drain(a)
@@ -182,20 +199,89 @@ async def main():
         check("сервер называет отключившегося", False)
 
     print("\n=== Возврат игрока на своё место ===")
-    b2, ok_b2 = await connect("TEST01", "Максим", char="mei")
+    b2, ok_b2 = await connect("TEST01", "Максим", char="mei", token=b_key, mode="resume")
     check("игрок переподключился", ok_b2)
     s_back = await drain(b2)
     check("партия продолжается", s_back["game"]["paused"] is False)
-    check("карты на месте, а не потеряны", len(s_back["game"]["my_hand"]) > 0)
+    check("сохранена точная рука игрока",
+          s_back["game"]["my_hand"] == before_disconnect["game"]["my_hand"])
     check("это то же самое место", s_back["me"] == st_b["me"])
+    for field in ("game_id", "attacker", "defender", "deck_count", "trump_card", "table"):
+        check(f"после возвращения сохранено поле {field}",
+              s_back["game"][field] == before_disconnect["game"][field])
+    check("выбранный персонаж сохранился",
+          next(p["char_id"] for p in s_back["game"]["players"] if p["pid"] == s_back["me"]) == "mei")
+
+    print("\n=== Все сокеты закрыты, состояние загружается с диска ===")
+    original_deck = list(registry.get("TEST01").game.deck)
+    await a.disconnect()
+    await b2.disconnect()
+    check("комната вытеснена из памяти", registry.get("TEST01") is None)
+    registry._storage = None
+    b3, _ = await connect("TEST01", "Максим", token=b_key, mode="resume")
+    after_restart = await recv(b3)
+    check("партия и место сохранились", after_restart["game"]["game_id"] == s_back["game"]["game_id"]
+          and after_restart["me"] == s_back["me"])
+    check("сохранена точная рука и карты на столе", after_restart["game"]["my_hand"] == s_back["game"]["my_hand"]
+          and after_restart["game"]["table"] == s_back["game"]["table"])
+    check("колода восстановлена в точном порядке", registry.get("TEST01").game.deck == original_deck)
+    check("пауза сохраняется до возврата второго игрока", after_restart["game"]["paused"])
+    a2, _ = await connect("TEST01", "Денис", token=a_key, mode="resume")
+    s_a = await drain(a2)
+    check("после возврата обоих партия продолжается", not s_a["game"]["paused"])
+    await drain(b3)
+    attack_socket = a2 if s_a["game"]["attacker"] == s_a["me"] else b3
+    await send(attack_socket, attack_command)
+    replay = await recv(attack_socket)
+    check("повтор подтверждённой команды не применён", replay["game"]["table"] == s_a["game"]["table"]
+          and replay["revision"] == s_a["revision"])
+
+    wrong, _ = await connect("TEST01", "Максим", mode="resume")
+    denied = await recv(wrong)
+    check("одного имени недостаточно для восстановления", denied["type"] == "error" and denied["fatal"])
+    await wrong.disconnect()
+
+    a3, _ = await connect("TEST01", "Денис", token=a_key, mode="resume")
+    replacement = await recv(a3)
+    old_socket = await a2.receive_output(timeout=3)
+    check("новая вкладка получила то же место", replacement["me"] == s_a["me"])
+    check("предыдущий сокет закрыт", old_socket["type"] == "websocket.close" and old_socket["code"] == 4009)
+    await a2.disconnect()
+    check("закрытие старой вкладки не ставит партию на паузу", not (await drain(b3))["game"]["paused"])
 
     print("\n=== Изоляция комнат ===")
-    c, _ = await connect("TEST02", "Оля")
+    c, _ = await connect("TEST02", "Оля", mode="create")
     st_c = await recv(c)
     check("новая комната пуста и независима", len(st_c["lobby"]["seats"]) == 1)
     check("код комнаты свой", st_c["lobby"]["code"] == "TEST02")
+    d, _ = await connect("TEST02", "Оля", char="mei")
+    twins = await recv(d)
+    seats = twins["lobby"]["seats"]
+    check("два одинаковых имени сохранены без суффиксов", [seat["name"] for seat in seats] == ["Оля", "Оля"])
+    check("тёзки различаются местом и персонажем", len({seat["pid"] for seat in seats}) == 2
+          and len({seat["char_id"] for seat in seats}) == 2)
+    await send(d, {"action": "start"})
+    check("тёзка хоста не наследует его права", (await recv(d))["type"] == "error")
 
-    for comm in (a, b2, c):
+    print("\n=== Шесть подключений в парной партии ===")
+    pair_players = []
+    for i, char in enumerate(("amir", "mei", "oksana", "jack", "lukas", "lucia")):
+        conn, _ = await connect("TEST03", "Игрок", char=char, mode="create" if i == 0 else "join",
+                                max=6, pair=True)
+        await recv(conn)
+        pair_players.append(conn)
+    await send(pair_players[0], {"action": "start"})
+    pair_states = await asyncio.gather(*(drain(conn, n=10) for conn in pair_players))
+    paired = pair_states[0]["game"]["players"]
+    check("парная партия запущена для всех шести игроков", all(state["game"]["rules"]["pair_defense"]
+          for state in pair_states))
+    check("команды по-прежнему сидят через одного", [p["team"] for p in paired] == [0, 1, 0, 1, 0, 1])
+    check("имена не мешают выбору места и персонажа", len({p["pid"] for p in paired}) == 6
+          and len({p["char_id"] for p in paired}) == 6)
+    check("у шести игроков приватные непересекающиеся руки", len({(card["rank"], card["suit"])
+          for state in pair_states for card in state["game"]["my_hand"]}) == 36)
+
+    for comm in (a3, b3, c, d, *pair_players):
         await comm.disconnect()
 
     passed = sum(1 for _, ok in results if ok)
@@ -211,4 +297,6 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    with TemporaryDirectory() as directory:
+        with override_settings(ROOM_STORAGE_PATH=Path(directory) / "rooms.sqlite3"):
+            raise SystemExit(0 if asyncio.run(main()) else 1)

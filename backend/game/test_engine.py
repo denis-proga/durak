@@ -210,17 +210,6 @@ check("своя рука видна", len(st["my_hand"]) == 6)
 check("чужие руки скрыты", all("hand" not in p for p in st["players"]))
 check("видно только количество чужих карт", all(p["card_count"] == 6 for p in st["players"]))
 
-passed = sum(1 for _, ok in results if ok)
-total = len(results)
-print(f"\n{'=' * 40}")
-print(f"Пройдено: {passed}/{total}")
-if passed < total:
-    print("Провалились:")
-    for name, ok in results:
-        if not ok:
-            print(f"  - {name}")
-
-
 # ============ НОВЫЕ ПРАВИЛА ============
 from durak_engine import Card as C2
 
@@ -351,16 +340,6 @@ check("после возвращения партия продолжается",
 gd.attack_with(gd.attacker.pid, gd.attacker.hand[0])
 check("ход снова принимается", len(gd.table) == 1)
 
-passed2 = sum(1 for _, ok in results if ok)
-total2 = len(results)
-print(f"\n{'=' * 40}")
-print(f"ИТОГО пройдено: {passed2}/{total2}")
-if passed2 < total2:
-    print("Провалились:")
-    for name, ok in results:
-        if not ok:
-            print(f"  - {name}")
-
 print("\n=== Проигравший ЗАЩИЩАЕТСЯ первым в следующей партии ===")
 # Важно: раньше по ошибке проигравший становился АТАКУЮЩИМ — это неверно,
 # по правилам «ходят на дурака», то есть он отбивается первым.
@@ -426,8 +405,11 @@ check("среди взятых карт есть обе шестёрки (это
 
 # Эмулируем то, что делает Room.record_result — тот же вызов evaluate_epaulette,
 # но теперь он должен быть заблокирован флагом last_taken_clean
-import os, sys
-sys.path.insert(0, '/home/claude/backend')
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "durak_server.settings")
 import django
 django.setup()
@@ -452,3 +434,12 @@ gc2.resolve_bout()
 check("взятие с нуля (ничего не отбивал) отмечено как чистое", gc2.last_taken_clean is True)
 outcome2 = evaluate_epaulette(0, gc2.last_taken[1], "♣")
 check("и погон в этом случае честно засчитывается", outcome2 is not None and outcome2["new_level"] == 1)
+
+if __name__ == "__main__":
+    failed = [name for name, ok in results if not ok]
+    print(f"\nПройдено: {len(results) - len(failed)}/{len(results)}")
+    if failed:
+        print("Провалились:")
+        for name in failed:
+            print(f"  - {name}")
+    raise SystemExit(bool(failed))

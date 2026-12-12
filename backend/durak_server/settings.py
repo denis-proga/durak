@@ -56,6 +56,7 @@ TEMPLATES = [
 
 # Комнаты живут в памяти процесса, БД для игры не нужна.
 DATABASES = {}
+ROOM_STORAGE_PATH = os.environ.get("DURAK_ROOM_DB") or BASE_DIR / "durak-rooms.sqlite3"
 
 # Слой каналов.
 # Локально хватает памяти процесса. На хостинге ОБЯЗАТЕЛЕН Redis: без него

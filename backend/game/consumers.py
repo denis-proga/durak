@@ -9,9 +9,11 @@ WebSocket-слой.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
+import re
 import time
-from urllib.parse import parse_qs
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 
@@ -28,55 +30,64 @@ RESULT_DELAY_SECONDS = 5
 from .durak_engine import IllegalMove, Phase
 from .rooms import parse_card, registry
 
+logger = logging.getLogger(__name__)
+
 
 class RoomConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         self.code = self.scope["url_route"]["kwargs"]["code"].upper()
-        params = parse_qs(self.scope["query_string"].decode())
-
-        self.player_name = (params.get("name", [""])[0] or "").strip()[:20]
-        self.char_id = (params.get("char", ["jack"])[0] or "jack")[:20]
-        max_players = int(params.get("max", ["4"])[0] or 4)
-        translatable = params.get("translatable", ["1"])[0] != "0"
-        pair_defense = params.get("pair", ["0"])[0] == "1"
-
-        if not self.player_name:
-            await self.close(code=4001)
-            return
-
         self.group = f"room_{self.code}"
-        self.room = registry.get_or_create(
-            self.code,
-            host_name=self.player_name,
-            max_players=max_players,
-            translatable=translatable,
-            pair_defense=pair_defense,
-        )
-
         await self.accept()
+        self._hello_timer = asyncio.create_task(self._close_without_hello())
 
-        try:
-            seat = self.room.join(self.player_name, self.char_id, self.channel_name)
-        except IllegalMove as e:
-            await self.send_json({"type": "error", "message": str(e), "fatal": True})
-            await self.close(code=4002)
-            return
+    async def _close_without_hello(self):
+        await asyncio.sleep(10)
+        await self.close(code=4001)
 
+    async def join_room(self, data):
+        token = data.get("token")
+        name = data.get("name")
+        char_id = data.get("char", "jack")
+        max_players = data.get("max", 4)
+        mode = data.get("mode")
+        if (not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
+                or not isinstance(name, str) or not name.strip()
+                or not isinstance(char_id, str) or not isinstance(max_players, int)
+                or not 2 <= max_players <= 6 or mode not in ("create", "join", "resume")):
+            raise IllegalMove("Проверьте данные для входа в комнату")
+
+        name = name.strip()[:20]
+        key = hashlib.sha256(token.encode("ascii")).hexdigest()
+        room = registry.find(self.code)
+        if room is None:
+            if mode != "create":
+                raise IllegalMove("Комната не найдена")
+            room = registry.get_or_create(
+                self.code, name, max_players, data.get("translatable") is not False,
+                data.get("pair") is True,
+            )
+        elif mode == "create" and room.seats and not any(s.resume_key == key for s in room.seats):
+            raise IllegalMove("Код уже занят. Создайте новый код комнаты")
+
+        with registry.change(room):
+            seat = room.join(name, char_id[:20], self.channel_name, key, resume_only=mode == "resume")
+
+        self._hello_timer.cancel()
         self.pid = seat.pid
-        # Сервер мог переименовать игрока (Denys → Denys(1)), если ник совпал
-        # с уже сидящим за столом. Дальше по коду имя используется для проверки
-        # хоста и подписей событий, поэтому берём именно то, что выдало место.
         self.player_name = seat.name
+        self._last_pong = time.monotonic()
         await self.channel_layer.group_add(self.group, self.channel_name)
-
-        self.room.last_event = {"kind": "join", "name": self.player_name}
         self._keepalive = asyncio.create_task(self._keepalive_loop())
+        self._schedule_result(room)
         await self.broadcast_state()
 
     async def _keepalive_loop(self):
         try:
             while True:
                 await asyncio.sleep(KEEPALIVE_SECONDS)
+                if time.monotonic() - self._last_pong >= 3 * KEEPALIVE_SECONDS:
+                    await self.close(code=4008)
+                    return
                 await self.send_json({"type": "ping", "t": int(time.time() * 1000)})
         except asyncio.CancelledError:
             pass
@@ -84,17 +95,27 @@ class RoomConsumer(AsyncWebsocketConsumer):
             pass
 
     async def disconnect(self, code):
-        task = getattr(self, "_keepalive", None)
-        if task:
-            task.cancel()
-        room = registry.get(self.code)
-        if not room or not hasattr(self, "pid"):
+        for task in (getattr(self, "_hello_timer", None), getattr(self, "_keepalive", None)):
+            if task:
+                task.cancel()
+        if not hasattr(self, "pid"):
             return
-        room.leave(self.pid)
-        room.last_event = {"kind": "leave", "name": self.player_name}
+        room = registry.get(self.code)
         await self.channel_layer.group_discard(self.group, self.channel_name)
+        if not self._owns_seat(room):
+            return
+        try:
+            with registry.change(room):
+                room.leave(self.pid)
+        except Exception:
+            logger.exception("Could not save room disconnect")
+            return
         await self.broadcast_state()
-        registry.drop_if_empty(self.code)
+        registry.evict_if_idle(self.code)
+
+    def _owns_seat(self, room):
+        seat = room.seat_by_pid(getattr(self, "pid", "")) if room else None
+        return seat is not None and seat.channel == self.channel_name
 
     # ---------- Приём действий ----------
 
@@ -104,28 +125,82 @@ class RoomConsumer(AsyncWebsocketConsumer):
         except json.JSONDecodeError:
             await self.send_json({"type": "error", "message": "Некорректный запрос"})
             return
+        if not isinstance(data, dict):
+            await self.send_json({"type": "error", "message": "Некорректный запрос"})
+            return
 
         action = data.get("action")
+        if not hasattr(self, "pid"):
+            try:
+                if action != "join":
+                    raise IllegalMove("Сначала подключитесь к комнате")
+                await self.join_room(data)
+            except IllegalMove as e:
+                await self.send_json({"type": "error", "message": str(e), "fatal": True})
+                await self.close(code=4002)
+            except Exception:
+                logger.exception("Could not open room")
+                await self.close(code=1011)
+            return
+
         room = registry.get(self.code)
-        if room is None:
-            await self.send_json({"type": "error", "message": "Комната не найдена"})
+        if not self._owns_seat(room):
+            await self.close(code=4009)
+            return
+        if action == "pong":
+            self._last_pong = time.monotonic()
+            sent = data.get("t")
+            if isinstance(sent, int):
+                await self.send_json({"type": "latency", "ms": int(time.time() * 1000) - sent})
             return
 
         try:
-            await self.handle_action(room, action, data)
+            command = data.get("command_id")
+            if not isinstance(command, str) or not re.fullmatch(r"[0-9a-f]{32}", command):
+                raise IllegalMove("Некорректный идентификатор действия")
+            recent = room.recent_commands.get(self.pid, [])
+            if command in recent:
+                await self.send_json(room.state_for(self.pid))
+                return
+            game_id = room.game.game_id if room.game else None
+            if "game_id" in data and data["game_id"] != game_id:
+                raise IllegalMove("Партия уже сменилась")
+            with registry.change(room):
+                if action == "leave":
+                    room.leave(self.pid, release_lobby_seat=True)
+                    room.last_event = {"kind": "leave", "name": self.player_name}
+                else:
+                    self.handle_action(room, action, data)
+                    if action in ("attack", "defend", "translate", "show_trump", "take"):
+                        room.motion_event = {"id": room.revision + 1, "kind": action, "pid": self.pid}
+                    elif action in ("start", "restart"):
+                        room.motion_event = None
+                        room.recent_commands.clear()
+                        recent = []
+                    room.recent_commands[self.pid] = [*recent, command]
+                    if room.pending_result and not room.result_revealed and room.result_reveal_at is None:
+                        room.result_reveal_at = time.time() + RESULT_DELAY_SECONDS
         except IllegalMove as e:
             # Ошибка правил — личное сообщение только этому игроку,
             # остальным незачем видеть чужие неудачные попытки.
             await self.send_json({"type": "error", "message": str(e)})
             return
-        except Exception as e:  # noqa: BLE001
-            await self.send_json({"type": "error", "message": f"Ошибка сервера: {e}"})
+        except Exception:
+            logger.exception("Could not save room action")
+            self._schedule_result(room)
+            await self.send_json({"type": "error", "message": "Действие не сохранено. Попробуйте ещё раз."})
             return
 
+        if action == "leave":
+            await self.channel_layer.group_discard(self.group, self.channel_name)
         await self.broadcast_state()
+        if action == "leave":
+            await self.close(code=1000)
+            registry.evict_if_idle(self.code)
+            return
+        self._schedule_result(room)
 
-        # Партия закончилась — итог посчитан, но показываем его не сразу:
-        # сначала даём карты на столе рассмотреть.
+    def _schedule_result(self, room):
         if room.pending_result and not room.result_revealed and room.reveal_task is None:
             room.reveal_task = asyncio.create_task(self._reveal_result_later(room))
 
@@ -133,21 +208,23 @@ class RoomConsumer(AsyncWebsocketConsumer):
         """Держит последний стол RESULT_DELAY_SECONDS, потом публикует итог партии."""
         me = asyncio.current_task()
         try:
-            await asyncio.sleep(RESULT_DELAY_SECONDS)
-            room.result_revealed = True
-            room.last_event = {"kind": "game_over", **(room.pending_result or {})}
+            await asyncio.sleep(max(0, (room.result_reveal_at or time.time()) - time.time()))
+            with registry.change(room):
+                room.result_revealed = True
+                room.last_event = {"kind": "game_over", **(room.pending_result or {})}
             await self.broadcast_state()
         except asyncio.CancelledError:
             pass
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            logger.exception("Could not publish game result")
         finally:
             if room.reveal_task is me:
                 room.reveal_task = None
+            registry.evict_if_idle(self.code)
 
-    async def handle_action(self, room, action: str, data: dict) -> None:
+    def handle_action(self, room, action: str, data: dict) -> None:
         if action == "start":
-            room.start_game(self.player_name)
+            room.start_game(self.pid)
             room.last_event = {"kind": "start"}
             return
 
@@ -159,13 +236,6 @@ class RoomConsumer(AsyncWebsocketConsumer):
         if action == "set_char":
             room.set_character(self.pid, (data.get("char") or "")[:20])
             room.last_event = {"kind": "char", "name": self.player_name}
-            return
-
-        if action in ("ping", "pong"):
-            # клиент подтвердил, что жив — замеряем задержку
-            sent = data.get("t")
-            if sent:
-                await self.send_json({"type": "latency", "ms": int(time.time() * 1000) - int(sent)})
             return
 
         game = room.game
@@ -281,10 +351,10 @@ class RoomConsumer(AsyncWebsocketConsumer):
 
     async def push_state(self, event) -> None:
         room = registry.get(self.code)
-        if room is None:
+        if not self._owns_seat(room):
+            await self.close(code=4009)
             return
-        pid = getattr(self, "pid", None)
-        await self.send_json(room.state_for(pid))
+        await self.send_json(room.state_for(self.pid))
 
     async def send_json(self, payload: dict) -> None:
         await self.send(text_data=json.dumps(payload, ensure_ascii=False))
