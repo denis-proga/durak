@@ -1412,6 +1412,10 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
   const iAmOut = game.players.find((p) => p.pid === myPid)?.is_out === true;
 
   const cardRefs = useRef([]);
+  // Перевод мгновенно передаёт роль защищающегося дальше, поэтому второе
+  // нажатие прилетало бы на сервер уже не от защищающегося и возвращало
+  // ошибку "Переводить может только защищающийся". Гасим повторы.
+  const actionGuardRef = useRef(0);
   const [selectedIndex, setSelectedIndex] = useState(null);
 
   // Сцена должна пересобираться ТОЛЬКО когда реально меняется состав стола,
@@ -1560,6 +1564,9 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
     const idx = selectedRef.current;
     const card = idx !== null ? handRef.current[idx] : null;
     if (!card) return;
+    const now = Date.now();
+    if (now - actionGuardRef.current < 900) return;
+    actionGuardRef.current = now;
     actions.translate({ rank: card.rank, suit: card.suit });
     setSelectedIndex(null);
   }, [actions]);
@@ -1568,6 +1575,9 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
     const idx = selectedRef.current;
     const card = idx !== null ? handRef.current[idx] : null;
     if (!card) return;
+    const now = Date.now();
+    if (now - actionGuardRef.current < 900) return;
+    actionGuardRef.current = now;
     actions.showTrump({ rank: card.rank, suit: card.suit });
     setSelectedIndex(null);
   }, [actions]);
@@ -1625,6 +1635,27 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
   // ВАЖНО: жесты работают с индексами ОТОБРАЖАЕМОЙ руки,
   // поэтому ref должен указывать именно на неё, а не на порядок сервера.
   handRef.current = orderedHand;
+
+  // ---- Что мне реально разрешено прямо сейчас ----
+  // Сервер сам сообщает, вправе ли я подкидывать. В парном режиме перевод
+  // посреди захода передаёт это право ДРУГОЙ команде — без проверки половина
+  // стола продолжала жать кнопки, которые сервер отклоняет.
+  const iCanThrowIn = game.can_throw_in === true;
+  const selectedCard = selectedIndex !== null ? orderedHand[selectedIndex] : null;
+  // Перевести можно, только пока на столе ничего не отбито, и только картой
+  // того же достоинства, что первая карта атаки.
+  const nothingBeaten = game.table.length > 0 && !game.table.some((s) => s.defense);
+  const translateRank = game.table.length ? game.table[0].attack.rank : null;
+  const canTranslate =
+    iAmDefender &&
+    !game.defender_took &&
+    nothingBeaten &&
+    !!selectedCard &&
+    selectedCard.rank === translateRank;
+  const canShowTrump =
+    canTranslate &&
+    selectedCard.suit === game.trump_suit &&
+    !(game.trump_shown_by || []).includes(myPid);
 
   const orderRef = useRef(() => {});
   orderRef.current = (from, to) => {
@@ -3074,19 +3105,23 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
                 <>
                   <button
                     onClick={handleTranslate}
-                    disabled={selectedIndex === null}
-                    style={{ ...(isMobile ? mobileActionPill : actionPill), opacity: selectedIndex === null ? 0.4 : 1 }}
+                    disabled={!canTranslate}
+                    title={
+                      canTranslate
+                        ? 'Перевести картой того же достоинства'
+                        : 'Выбери карту того же достоинства, пока на столе ничего не отбито'
+                    }
+                    style={{ ...(isMobile ? mobileActionPill : actionPill), opacity: canTranslate ? 1 : 0.4 }}
                   >
                     ↷ Перевести
                   </button>
                   <button
                     onClick={handleShowTrump}
-                    disabled={selectedIndex === null || (game.trump_shown_by || []).includes(myPid)}
+                    disabled={!canShowTrump}
                     title="Козырь того же достоинства — показать, не выкладывая"
                     style={{
                       ...(isMobile ? mobileActionPill : actionPill),
-                      opacity:
-                        selectedIndex === null || (game.trump_shown_by || []).includes(myPid) ? 0.4 : 1,
+                      opacity: canShowTrump ? 1 : 0.4,
                     }}
                   >
                     👁 Показать козырь
@@ -3094,6 +3129,20 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
                 </>
               )}
             </>
+          ) : !iCanThrowIn ? (
+            // В парном режиме подкидывает только команда атакующего.
+            // Раньше остальным показывали кнопку, которую сервер отклонял.
+            <div
+              style={{
+                ...(isMobile ? mobileActionPill : actionPill),
+                background: 'rgba(26,20,16,0.6)',
+                borderColor: 'rgba(201,162,39,0.35)',
+                cursor: 'default',
+                opacity: 0.75,
+              }}
+            >
+              ⏳ Ходит команда соперника
+            </div>
           ) : (
             rules?.has_ready_toggle && (
               <button
@@ -3219,6 +3268,7 @@ function TableScreen({ state, actions, error, connectionStatus, onExit }) {
         cardRefs={cardRefs}
         disabled={standing || paused || finished || resultPending || iAmOut}
         legalKeys={legalKeys}
+        canThrowIn={iCanThrowIn}
         iAmDefender={iAmDefender}
         isMobile={isMobile}
         trumpSuit={game.trump_suit}
@@ -3267,6 +3317,7 @@ function HandOverlay({
   cardRefs,
   disabled,
   legalKeys,
+  canThrowIn,
   iAmDefender,
   isMobile,
   trumpSuit,
@@ -3312,10 +3363,12 @@ function HandOverlay({
         const fan = (i - (hand.length - 1) / 2) * 4;
         // Защищающийся бьёт чем угодно (сервер проверит старшинство),
         // а вот подкидывать можно только тем, что сервер разрешил.
-        const playable =
-          iAmDefender || !legalKeys || legalKeys.size === 0
-            ? true
-            : legalKeys.has(`${card.rank}${card.suit}`);
+        // Раньше пустой список разрешённых карт означал "можно всё" — и в
+        // парном режиме команда, которой ход не принадлежит, видела всю руку
+        // активной, хотя сервер эти карты не принимает.
+        const playable = iAmDefender
+          ? true
+          : canThrowIn && !!legalKeys && legalKeys.has(`${card.rank}${card.suit}`);
         const isTrump = card.suit === trumpSuit;
         return (
           <div
