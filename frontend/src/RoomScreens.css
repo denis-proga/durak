@@ -1,0 +1,221 @@
+.club-room__lobby {
+  gap: 16px;
+}
+
+.club-room__invitation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: linear-gradient(145deg, #313d2e, #182019);
+  box-shadow: inset 0 1px 0 #f3d09a42, 0 3px 4px #0006;
+}
+
+.club-room__invitation h2,
+.club-room h3 {
+  margin: 0;
+  color: var(--muted);
+  font: 600 12px/1.35 Inter, system-ui, sans-serif;
+}
+
+.club-room__code,
+.club-room__message h2 span {
+  color: var(--brass);
+  font: 650 clamp(20px, 5vw, 29px)/1.2 var(--mono);
+  letter-spacing: 0.1em;
+  overflow-wrap: anywhere;
+}
+
+.club-room__code {
+  margin-top: 3px;
+}
+
+.club-room__copy-status {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.club-room h3 {
+  display: flex;
+  justify-content: space-between;
+  margin-block-end: 7px;
+}
+
+.club-room h3 span {
+  color: var(--brass);
+  font-variant-numeric: tabular-nums;
+}
+
+.club-room__seats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.club-room__seat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 53px;
+  padding: 5px 8px;
+  border: 1px solid #6f6248;
+  border-radius: 7px;
+  background: linear-gradient(160deg, #33382c, #222b23);
+  box-shadow: inset 0 1px #e6bd7433, 0 2px 3px #0005;
+}
+
+.club-room__seat img {
+  flex: 0 0 auto;
+  width: 35px;
+  height: 35px;
+  border: 1px solid #b099714f;
+}
+
+.club-room__seat-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.club-room__seat-name :is(strong, small) {
+  display: block;
+}
+
+.club-room__seat-name strong {
+  color: var(--cream);
+  font-size: 13px;
+}
+
+.club-room__seat-name small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.club-room__seat--empty {
+  justify-content: center;
+  border: 1px dashed #71654d;
+  background: #10181280;
+  color: var(--muted);
+  box-shadow: inset 0 2px 3px #0005;
+  font-size: 12px;
+  text-align: center;
+}
+
+.club-room__connection-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cfb17d;
+  box-shadow: 0 0 0 2px #0e1610;
+}
+
+.club-room__connection-dot[data-state='online'] {
+  background: #94ce9c;
+}
+
+.club-room__connection-dot[data-state='offline'] {
+  background: #f08a7b;
+}
+
+.club-room__lobby .club-entry__avatars button:disabled {
+  opacity: 0.55;
+}
+
+.club-room__actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+}
+
+.club-room__actions p,
+.club-room__message p {
+  color: var(--cream);
+}
+
+.club-room__actions button.club-entry__submit {
+  font-size: 13px;
+}
+
+.club-room .club-room__back {
+  min-height: 44px;
+  padding: 7px 10px;
+  border: 1px solid #8a724a;
+  border-radius: 7px;
+  background: linear-gradient(150deg, #414231, #252b21);
+  box-shadow: inset 0 1px #e2bd7b50, 0 2px 2px #0006;
+  color: var(--cream);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.club-room__message {
+  text-align: center;
+}
+
+.club-room__message h2 {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font: 600 14px/1.35 Inter, system-ui, sans-serif;
+}
+
+.club-room__message p[role='status'] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.club-room__message .club-room__back {
+  justify-self: center;
+}
+
+.club-room .club-room__error {
+  color: #ffc0b0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.club-room__standings {
+  --standings-ink: #f3e7d1;
+  --standings-muted: #cbb99b;
+  --standings-accent: #ffd2be;
+  --standings-row: #10181288;
+  --standings-row-line: #756345;
+}
+
+@media (max-width: 390px) {
+  .club-room__invitation {
+    padding-inline: 8px;
+  }
+
+  .club-room__seat {
+    gap: 5px;
+    padding-inline: 5px;
+  }
+
+  .club-room__seat img {
+    width: 29px;
+    height: 29px;
+  }
+
+  .club-room__actions {
+    grid-template-columns: 1fr;
+  }
+
+  .club-room__actions > :first-child {
+    order: 2;
+  }
+}

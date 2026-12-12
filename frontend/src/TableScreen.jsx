@@ -574,9 +574,8 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
     camera.lookAt(0, 0.61, 0);
     const baseYaw = camera.rotation.y;
     const basePitch = camera.rotation.x;
-    const towardCenter = new THREE.Vector3(-mySeatPos.x, 0, -mySeatPos.z).normalize();
-    const standState = { current: 0, target: 0 };
-    const focus = { yaw: 0, pitch: 0, targetYaw: 0, targetPitch: 0 };
+    const initialStand = standingRef.current ? 1 : 0;
+    const standState = { current: initialStand, target: initialStand };
     sceneApiRef.current.setStanding = (v) => {
       standState.target = v ? 1 : 0;
     };
@@ -632,15 +631,6 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
     sceneApiRef.current.syncTable = (tableState, gapIdx, seatOfPid, takenBy, defenderIdx) => {
       const zone = getDynamicZone(gapIdx, defenderIdx != null ? defenderIdx : (gapIdx + 1) % PLAYER_COUNT);
       if (!zone) return;
-      if (tableState.length) {
-        const fromZoneX = mySeatPos.x - zone.center.x;
-        const fromZoneZ = mySeatPos.z - zone.center.z;
-        focus.targetYaw = Math.atan2(fromZoneX, fromZoneZ) - baseYaw;
-        focus.targetPitch = Math.atan2(zone.center.y - mySeatPos.y, Math.hypot(fromZoneX, fromZoneZ)) - basePitch;
-      } else {
-        focus.targetYaw = 0;
-        focus.targetPitch = 0;
-      }
 
       // Смещение карты защиты считаем В СИСТЕМЕ КООРДИНАТ ЗОНЫ, а не мира —
       // иначе при другом угле зоны карта уезжала куда попало вместо того,
@@ -1010,17 +1000,9 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       g.dYaw += (g.targetYaw - g.dYaw) * smoothing;
       g.dPitch += (g.targetPitch - g.dPitch) * smoothing;
       standState.current += (standState.target - standState.current) * smoothing;
-      const focusWeight = (camera.aspect < 0.8 ? 0.95 : 0.63) * (1 - standState.current);
-      const focusSmoothing = 1 - 0.95 ** frameScale;
-      focus.yaw += (focus.targetYaw * focusWeight - focus.yaw) * focusSmoothing;
-      focus.pitch += (focus.targetPitch * focusWeight - focus.pitch) * focusSmoothing;
-      camera.rotation.y = baseYaw + g.dYaw + focus.yaw;
-      camera.rotation.x = basePitch + g.dPitch + focus.pitch;
-      camera.position.set(
-        mySeatPos.x + towardCenter.x * standState.current * 0.7,
-        mySeatPos.y + standState.current * 0.85,
-        mySeatPos.z + towardCenter.z * standState.current * 0.7
-      );
+      camera.rotation.y = baseYaw + g.dYaw;
+      camera.rotation.x = basePitch + g.dPitch;
+      camera.position.y = mySeatPos.y + standState.current * 0.85;
       for (const seat of opponentSeats) {
         seat.avatar?.update(now, playersRef.current[seat.index]?.cardCount ?? 0);
       }
