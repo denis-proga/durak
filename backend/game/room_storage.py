@@ -83,20 +83,49 @@ def decode_room(payload):
 
 
 class RoomStorage:
-    def __init__(self, path):
+    def __init__(self, path, database_url=""):
         self.path = Path(path)
-        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS rooms (
-                    code TEXT PRIMARY KEY,
-                    snapshot TEXT NOT NULL,
-                    updated_at REAL NOT NULL
-                )
-            """)
+        self.database_url = database_url
+        self._postgres = None
+        self._table = "durak_rooms" if database_url else "rooms"
+        self._placeholder = "%s" if database_url else "?"
+        self._execute(f"""
+            CREATE TABLE IF NOT EXISTS {self._table} (
+                code TEXT PRIMARY KEY,
+                snapshot TEXT NOT NULL,
+                updated_at DOUBLE PRECISION NOT NULL
+            )
+        """)
+
+    def _execute(self, sql, params=(), *, fetch=False):
+        if not self.database_url:
+            with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+                cursor = db.execute(sql, params)
+                return cursor.fetchone() if fetch else None
+
+        import psycopg
+
+        for attempt in range(2):
+            try:
+                if self._postgres is None or self._postgres.closed:
+                    self._postgres = psycopg.connect(
+                        self.database_url, autocommit=True, connect_timeout=5,
+                        prepare_threshold=None,
+                    )
+                with self._postgres.cursor() as cursor:
+                    cursor.execute(sql, params)
+                    return cursor.fetchone() if fetch else None
+            except psycopg.OperationalError:
+                if self._postgres is not None:
+                    self._postgres.close()
+                    self._postgres = None
+                if attempt:
+                    raise
 
     def load(self, code):
-        with closing(sqlite3.connect(self.path, timeout=1)) as db:
-            row = db.execute("SELECT snapshot FROM rooms WHERE code = ?", (code,)).fetchone()
+        row = self._execute(
+            f"SELECT snapshot FROM {self._table} WHERE code = {self._placeholder}", (code,), fetch=True,
+        )
         if row is None:
             return None
         room = decode_room(row[0])
@@ -109,11 +138,11 @@ class RoomStorage:
         return room
 
     def save(self, room):
-        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
-            if not room.seats:
-                db.execute("DELETE FROM rooms WHERE code = ?", (room.code,))
-                return
-            db.execute("""
-                INSERT INTO rooms (code, snapshot, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(code) DO UPDATE SET snapshot = excluded.snapshot, updated_at = excluded.updated_at
-            """, (room.code, encode_room(room), time.time()))
+        if not room.seats:
+            self._execute(f"DELETE FROM {self._table} WHERE code = {self._placeholder}", (room.code,))
+            return
+        placeholders = ", ".join([self._placeholder] * 3)
+        self._execute(f"""
+            INSERT INTO {self._table} (code, snapshot, updated_at) VALUES ({placeholders})
+            ON CONFLICT(code) DO UPDATE SET snapshot = excluded.snapshot, updated_at = excluded.updated_at
+        """, (room.code, encode_room(room), time.time()))

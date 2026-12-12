@@ -298,5 +298,8 @@ async def main():
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        with override_settings(ROOM_STORAGE_PATH=Path(directory) / "rooms.sqlite3"):
+        with override_settings(
+            ROOM_STORAGE_PATH=Path(directory) / "rooms.sqlite3",
+            ROOM_DATABASE_URL=os.environ.get("DURAK_TEST_DATABASE_URL", ""),
+        ):
             raise SystemExit(0 if asyncio.run(main()) else 1)

@@ -543,7 +543,7 @@ class RoomRegistry:
             from django.conf import settings
             from .room_storage import RoomStorage
 
-            self._storage = RoomStorage(settings.ROOM_STORAGE_PATH)
+            self._storage = RoomStorage(settings.ROOM_STORAGE_PATH, settings.ROOM_DATABASE_URL)
         return self._storage
 
     @contextmanager
