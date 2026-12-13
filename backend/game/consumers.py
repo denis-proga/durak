@@ -26,6 +26,7 @@ KEEPALIVE_SECONDS = 25
 # Без этой паузы финальная карта пропадала одновременно с появлением экрана
 # результата — игроки просто не успевали увидеть, чем всё закончилось.
 RESULT_DELAY_SECONDS = 5
+ROOM_CLOSED_CODE = 4010
 
 from .durak_engine import IllegalMove, Phase
 from .rooms import parse_card, registry
@@ -60,6 +61,9 @@ class RoomConsumer(AsyncWebsocketConsumer):
         key = hashlib.sha256(token.encode("ascii")).hexdigest()
         room = registry.find(self.code)
         if room is None:
+            if mode == "resume":
+                await self.close(code=ROOM_CLOSED_CODE)
+                return
             if mode != "create":
                 raise IllegalMove("Комната не найдена")
             room = registry.get_or_create(
@@ -145,7 +149,7 @@ class RoomConsumer(AsyncWebsocketConsumer):
 
         room = registry.get(self.code)
         if not self._owns_seat(room):
-            await self.close(code=4009)
+            await self.close(code=4009 if room else ROOM_CLOSED_CODE)
             return
         if action == "pong":
             self._last_pong = time.monotonic()
@@ -165,21 +169,10 @@ class RoomConsumer(AsyncWebsocketConsumer):
             game_id = room.game.game_id if room.game else None
             if "game_id" in data and data["game_id"] != game_id:
                 raise IllegalMove("Партия уже сменилась")
-            with registry.change(room):
-                if action == "leave":
-                    room.leave(self.pid, release_lobby_seat=True)
-                    room.last_event = {"kind": "leave", "name": self.player_name}
-                else:
-                    self.handle_action(room, action, data)
-                    if action in ("attack", "defend", "translate", "show_trump", "take"):
-                        room.motion_event = {"id": room.revision + 1, "kind": action, "pid": self.pid}
-                    elif action in ("start", "restart"):
-                        room.motion_event = None
-                        room.recent_commands.clear()
-                        recent = []
-                    room.recent_commands[self.pid] = [*recent, command]
-                    if room.pending_result and not room.result_revealed and room.result_reveal_at is None:
-                        room.result_reveal_at = time.time() + RESULT_DELAY_SECONDS
+            if action == "close_room":
+                registry.close(room, self.pid)
+            else:
+                self.apply_command(room, action, data, recent, command)
         except IllegalMove as e:
             # Ошибка правил — личное сообщение только этому игроку,
             # остальным незачем видеть чужие неудачные попытки.
@@ -191,6 +184,11 @@ class RoomConsumer(AsyncWebsocketConsumer):
             await self.send_json({"type": "error", "message": "Действие не сохранено. Попробуйте ещё раз."})
             return
 
+        if action == "close_room":
+            await self.channel_layer.group_send(self.group, {
+                "type": "room_closed", "players": [seat.pid for seat in room.seats],
+            })
+            return
         if action == "leave":
             await self.channel_layer.group_discard(self.group, self.channel_name)
         await self.broadcast_state()
@@ -199,6 +197,23 @@ class RoomConsumer(AsyncWebsocketConsumer):
             registry.evict_if_idle(self.code)
             return
         self._schedule_result(room)
+
+    def apply_command(self, room, action, data, recent, command):
+        with registry.change(room):
+            if action == "leave":
+                room.leave(self.pid, release_lobby_seat=True)
+                room.last_event = {"kind": "leave", "name": self.player_name}
+                return
+            self.handle_action(room, action, data)
+            if action in ("attack", "defend", "translate", "show_trump", "take"):
+                room.motion_event = {"id": room.revision + 1, "kind": action, "pid": self.pid}
+            elif action in ("start", "restart"):
+                room.motion_event = None
+                room.recent_commands.clear()
+                recent = []
+            room.recent_commands[self.pid] = [*recent, command]
+            if room.pending_result and not room.result_revealed and room.result_reveal_at is None:
+                room.result_reveal_at = time.time() + RESULT_DELAY_SECONDS
 
     def _schedule_result(self, room):
         if room.pending_result and not room.result_revealed and room.reveal_task is None:
@@ -352,9 +367,13 @@ class RoomConsumer(AsyncWebsocketConsumer):
     async def push_state(self, event) -> None:
         room = registry.get(self.code)
         if not self._owns_seat(room):
-            await self.close(code=4009)
+            await self.close(code=4009 if room else ROOM_CLOSED_CODE)
             return
         await self.send_json(room.state_for(self.pid))
+
+    async def room_closed(self, event) -> None:
+        if self.pid in event["players"]:
+            await self.close(code=ROOM_CLOSED_CODE)
 
     async def send_json(self, payload: dict) -> None:
         await self.send(text_data=json.dumps(payload, ensure_ascii=False))

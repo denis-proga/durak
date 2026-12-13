@@ -600,6 +600,15 @@ class RoomRegistry:
         with self._lock:
             return self._rooms.get(code)
 
+    def close(self, room: Room, by_pid: str) -> None:
+        with self._lock:
+            if self._rooms.get(room.code) is not room or room.host_pid != by_pid:
+                raise IllegalMove("Только хозяин может закрыть комнату")
+            self.storage.delete(room.code)
+            del self._rooms[room.code]
+            if room.reveal_task is not None:
+                room.reveal_task.cancel()
+
     def evict_if_idle(self, code: str) -> None:
         with self._lock:
             room = self._rooms.get(code)

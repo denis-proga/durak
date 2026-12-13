@@ -33,7 +33,7 @@ export function randomHex(bytes) {
   return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function useGameSocket({ code, name, charId, maxPlayers, translatable, pairDefense, mode, token, enabled, onSnapshot }) {
+export function useGameSocket({ code, name, charId, maxPlayers, translatable, pairDefense, mode, token, enabled, onSnapshot, onRoomClosed }) {
   const [state, setState] = useState(null);
   const [status, setStatus] = useState('idle'); // idle | connecting | open | closed | error
   const [error, setError] = useState(null);
@@ -113,6 +113,13 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
         clearTimeout(watchdog);
         socketRef.current = null;
         activeState.current = null;
+        if (closeCode === 4010) {
+          fatal = true;
+          setState(null);
+          setStatus('closed');
+          onRoomClosed(code);
+          return;
+        }
         if (closeCode === 4009) {
           fatal = true;
           setError({ message: 'Партия открыта в другой вкладке.', fatal: true, at: Date.now() });
@@ -151,7 +158,7 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
       socketRef.current = null;
       activeState.current = null;
     };
-  }, [shouldRun, code, name, charId, maxPlayers, translatable, pairDefense, mode, token, onSnapshot]);
+  }, [shouldRun, code, name, charId, maxPlayers, translatable, pairDefense, mode, token, onSnapshot, onRoomClosed]);
 
   const send = useCallback((payload) => {
     const ws = socketRef.current;
@@ -163,6 +170,7 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
 
   const actions = {
     leave: () => send({ action: 'leave' }),
+    closeRoom: () => send({ action: 'close_room' }),
     start: () => send({ action: 'start' }),
     restart: () => send({ action: 'restart' }),
     // смена персонажа в лобби — сервер отклонит, если его уже взяли

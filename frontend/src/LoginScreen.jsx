@@ -11,7 +11,7 @@ export default function LoginScreen({
   nickname, setNickname, mode, setMode, playerCount, setPlayerCount,
   translatable, setTranslatable, pairDefense, setPairDefense,
   createdCode, onRegenerateCode, joinCode, setJoinCode,
-  characterId, setCharacterId, onEnter, resumeRoom, onResume,
+  characterId, setCharacterId, onEnter, resumeRoom, onResume, closedRoom,
 }) {
   const isCreate = mode === 'create';
   const canSubmit = nickname.trim().length > 0 && (isCreate || /^[A-Z0-9]{4,8}$/i.test(joinCode.trim()));
@@ -39,6 +39,7 @@ export default function LoginScreen({
         ))}
       </div>
 
+      {closedRoom && <p className="club-entry__room-closed" role="status">Комната {closedRoom} больше недоступна.</p>}
       {resumeRoom && (
         <button type="button" className="club-entry__resume" onClick={onResume}>
           <span>Продолжить игру</span>

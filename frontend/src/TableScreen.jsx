@@ -6,7 +6,7 @@ import { addClubEnvironment } from './clubScene';
 import { makeSeatedAvatar } from './clubAvatars';
 import { cardGeometry } from './cardGeometry';
 
-export default function TableScreen({ state, actions, error, connectionStatus, onExit }) {
+export default function TableScreen({ state, actions, error, connectionStatus, onExit, onCloseRoom }) {
   const { isMobile, isShort } = useViewport();
   const visibleError = useTransientError(error, 3200);
   const mountRef = useRef(null);
@@ -1151,6 +1151,11 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
           >
             ←{isMobile ? '' : ' Выйти'}
           </button>
+          {onCloseRoom && (
+            <button type="button" className="club-room__close club-room__close--hud" onClick={onCloseRoom}>
+              Закрыть комнату
+            </button>
+          )}
 
           <div
             style={{
@@ -1455,6 +1460,7 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
             <button onClick={() => actions.restart()} style={primaryButton}>
               Ещё партию
             </button>
+            {onCloseRoom && <button type="button" className="club-room__close club-room__close--results" onClick={onCloseRoom}>Закрыть комнату</button>}
           </div>
         </div>
       )}

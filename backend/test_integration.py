@@ -281,7 +281,30 @@ async def main():
     check("у шести игроков приватные непересекающиеся руки", len({(card["rank"], card["suit"])
           for state in pair_states for card in state["game"]["my_hand"]}) == 36)
 
-    for comm in (a3, b3, c, d, *pair_players):
+    print("\n=== Закрытие комнаты ===")
+    await drain(a3)
+    await drain(b3)
+    await send(b3, {"action": "close_room"})
+    denied = await recv(b3)
+    check("гость не может закрыть комнату", denied["type"] == "error" and registry.get("TEST01") is not None)
+
+    await send(a3, {"action": "close_room"})
+    closed = await asyncio.gather(a3.receive_output(), b3.receive_output())
+    check("хозяин закрыл начатую партию для обоих игроков",
+          all(event["type"] == "websocket.close" and event["code"] == 4010 for event in closed))
+    check("закрытая комната удалена из хранилища и памяти",
+          registry.storage.load("TEST01") is None and registry.get("TEST01") is None)
+    check("другая комната по-прежнему открыта", registry.get("TEST02") is not None)
+
+    restored, _ = await connect("TEST01", "Денис", token=a_key, mode="resume")
+    restored_response = await restored.receive_output()
+    check("закрытая партия не восстанавливается по старому токену",
+          restored_response["type"] == "websocket.close" and restored_response["code"] == 4010)
+    old_code, _ = await connect("TEST01", "Новый игрок")
+    not_found = await recv(old_code)
+    check("в закрытую комнату нельзя войти по коду", not_found["type"] == "error" and not_found["fatal"])
+
+    for comm in (a3, b3, restored, old_code, c, d, *pair_players):
         await comm.disconnect()
 
     passed = sum(1 for _, ok in results if ok)

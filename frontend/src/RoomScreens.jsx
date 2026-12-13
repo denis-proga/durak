@@ -40,7 +40,7 @@ export function ConnectingScreen({ status, error, code, onBack }) {
   );
 }
 
-export function LobbyScreen({ state, myPid, onPickChar, error, onStart, onBack }) {
+export function LobbyScreen({ state, myPid, onPickChar, error, onStart, onBack, onCloseRoom }) {
   const { lobby } = state;
   const [copyStatus, setCopyStatus] = useState('');
   const visibleError = useTransientError(error, 6000);
@@ -140,6 +140,7 @@ export function LobbyScreen({ state, myPid, onPickChar, error, onStart, onBack }
             <p role="status">Ждём, пока {lobby.host} начнёт партию…</p>
           )}
         </div>
+        {onCloseRoom && <button type="button" className="club-room__close" onClick={onCloseRoom}>Закрыть комнату</button>}
       </div>
     </ClubFrame>
   );

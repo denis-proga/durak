@@ -137,9 +137,12 @@ class RoomStorage:
                 room.game.set_connected(seat.pid, False)
         return room
 
+    def delete(self, code):
+        self._execute(f"DELETE FROM {self._table} WHERE code = {self._placeholder}", (code,))
+
     def save(self, room):
         if not room.seats:
-            self._execute(f"DELETE FROM {self._table} WHERE code = {self._placeholder}", (room.code,))
+            self.delete(room.code)
             return
         placeholders = ", ".join([self._placeholder] * 3)
         self._execute(f"""

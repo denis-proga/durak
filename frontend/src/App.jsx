@@ -83,6 +83,7 @@ export default function DurakApp() {
   const [joinCode, setJoinCode] = useState('');
   const [characterId, setCharacterId] = useState(guest.charId);
   const [resume, setResume] = useState(false);
+  const [closedRoom, setClosedRoom] = useState(null);
 
   const activeCode = (resume ? guest.room || '' : mode === 'create' ? createdCode : joinCode).trim().toUpperCase();
   const rememberSeat = useCallback((snapshot) => {
@@ -94,6 +95,14 @@ export default function DurakApp() {
       return current.name === name && current.charId === charId && current.room === room
         ? current : { ...current, name, charId, room };
     });
+  }, []);
+  const handleRoomClosed = useCallback((code) => {
+    setGuest((current) => current.room === code ? { ...current, room: null } : current);
+    setCreatedCode((current) => current === code ? generateRoomCode() : current);
+    setJoinCode((current) => current.trim().toUpperCase() === code ? '' : current);
+    setClosedRoom(code);
+    setResume(false);
+    setScreen('login');
   }, []);
   useEffect(() => saveGuest(guest), [guest]);
 
@@ -108,9 +117,16 @@ export default function DurakApp() {
     token: guest.token,
     enabled: screen !== 'login',
     onSnapshot: rememberSeat,
+    onRoomClosed: handleRoomClosed,
   });
 
   const mySeat = state?.lobby.code === activeCode ? state.lobby.seats.find((seat) => seat.pid === state.me) : null;
+  const closeRoom = status === 'open' && mySeat?.pid === state?.lobby.host_pid
+    ? () => {
+      if (window.confirm(`Закрыть комнату ${activeCode} для всех? Сохранённая игра и результаты этой комнаты будут удалены.`)) {
+        actions.closeRoom();
+      }
+    } : undefined;
 
   const backToLogin = (leave = false) => {
     if (leave) actions.leave();
@@ -142,9 +158,10 @@ export default function DurakApp() {
         setJoinCode={setJoinCode}
         characterId={characterId}
         setCharacterId={setCharacterId}
-        onEnter={() => setScreen('room')}
+        onEnter={() => { setClosedRoom(null); setScreen('room'); }}
         resumeRoom={guest.room}
-        onResume={() => { setResume(true); setScreen('room'); }}
+        onResume={() => { setClosedRoom(null); setResume(true); setScreen('room'); }}
+        closedRoom={closedRoom}
       />
     );
   }
@@ -170,6 +187,7 @@ export default function DurakApp() {
           error={error}
           onStart={actions.start}
           onBack={() => backToLogin(true)}
+          onCloseRoom={closeRoom}
       />
     );
   }
@@ -182,6 +200,7 @@ export default function DurakApp() {
         error={error}
         connectionStatus={status}
         onExit={() => backToLogin(true)}
+        onCloseRoom={closeRoom}
       />
     </Suspense>
   );

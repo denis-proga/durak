@@ -163,6 +163,33 @@
   text-align: center;
 }
 
+.club-room__close {
+  justify-self: start;
+  padding: 8px 10px;
+  border: 1px solid #aa7769;
+  border-radius: 7px;
+  background: #35231e;
+  color: #ffd2be;
+  font: 600 12px/1.2 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.club-room__close--hud {
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
+.club-room__close--results {
+  display: block;
+  margin: 10px auto 0;
+}
+
+.club-entry__room-closed {
+  margin: 0;
+  color: var(--cream);
+  font-size: 13px;
+}
+
 .club-room__message h2 {
   display: grid;
   gap: 6px;
