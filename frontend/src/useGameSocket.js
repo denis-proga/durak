@@ -61,6 +61,13 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
       const ws = new WebSocket(`${wsProtocol()}://${serverBase()}/ws/room/${encodeURIComponent(code)}/`);
       socketRef.current = ws;
       const current = () => !closedByUs && socketRef.current === ws;
+      const finishClosedRoom = () => {
+        fatal = true;
+        activeState.current = null;
+        setState(null);
+        setStatus('closed');
+        onRoomClosed(code);
+      };
       lastMessage = Date.now();
       const armWatchdog = (delay) => {
         clearTimeout(watchdog);
@@ -83,6 +90,10 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
           return;
         }
         lastMessage = Date.now();
+        if (msg.type === 'room_closed') {
+          finishClosedRoom();
+          return;
+        }
         armWatchdog(65000);
         if (msg.type === 'ping') {
           // Отвечаем сразу — иначе прокси между странами оборвёт «тихое» соединение
@@ -113,11 +124,12 @@ export function useGameSocket({ code, name, charId, maxPlayers, translatable, pa
         clearTimeout(watchdog);
         socketRef.current = null;
         activeState.current = null;
-        if (closeCode === 4010) {
-          fatal = true;
-          setState(null);
+        if (fatal) {
           setStatus('closed');
-          onRoomClosed(code);
+          return;
+        }
+        if (closeCode === 4010) {
+          finishClosedRoom();
           return;
         }
         if (closeCode === 4009) {

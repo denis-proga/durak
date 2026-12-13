@@ -62,7 +62,7 @@ class RoomConsumer(AsyncWebsocketConsumer):
         room = registry.find(self.code)
         if room is None:
             if mode == "resume":
-                await self.close(code=ROOM_CLOSED_CODE)
+                await self.notify_room_closed()
                 return
             if mode != "create":
                 raise IllegalMove("Комната не найдена")
@@ -149,7 +149,7 @@ class RoomConsumer(AsyncWebsocketConsumer):
 
         room = registry.get(self.code)
         if not self._owns_seat(room):
-            await self.close(code=4009 if room else ROOM_CLOSED_CODE)
+            await self.close_unowned_socket(room)
             return
         if action == "pong":
             self._last_pong = time.monotonic()
@@ -367,13 +367,23 @@ class RoomConsumer(AsyncWebsocketConsumer):
     async def push_state(self, event) -> None:
         room = registry.get(self.code)
         if not self._owns_seat(room):
-            await self.close(code=4009 if room else ROOM_CLOSED_CODE)
+            await self.close_unowned_socket(room)
             return
         await self.send_json(room.state_for(self.pid))
 
     async def room_closed(self, event) -> None:
         if self.pid in event["players"]:
-            await self.close(code=ROOM_CLOSED_CODE)
+            await self.notify_room_closed()
+
+    async def close_unowned_socket(self, room) -> None:
+        if room is None:
+            await self.notify_room_closed()
+        else:
+            await self.close(code=4009)
+
+    async def notify_room_closed(self) -> None:
+        await self.send_json({"type": "room_closed"})
+        await self.close(code=ROOM_CLOSED_CODE)
 
     async def send_json(self, payload: dict) -> None:
         await self.send(text_data=json.dumps(payload, ensure_ascii=False))
