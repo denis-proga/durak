@@ -11,8 +11,8 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
   const visibleError = useTransientError(error, 3200);
   const mountRef = useRef(null);
   const sceneApiRef = useRef({});
-  const gyroState = useRef({ supported: false, calibrated: false, gamma0: 0, beta0: 0, dYaw: 0, dPitch: 0, targetYaw: 0, targetPitch: 0 });
-  const dragState = useRef({ dragging: false, lastX: 0, lastY: 0, isThrow: false });
+  const viewAngles = useRef({ yaw: 0, pitch: 0, targetYaw: 0, targetPitch: 0 });
+  const dragState = useRef(null);
   const throwStart = useRef({ x: 0, y: 0 });
 
   const game = state.game;
@@ -247,13 +247,13 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
 
   const handleTake = useCallback(() => actions.take(), [actions]);
 
-  const toggleStand = useCallback(() => {
-    setStanding((prev) => {
-      const next = !prev;
-      sceneApiRef.current.setStanding?.(next);
-      return next;
-    });
-  }, []);
+  const toggleStand = () => {
+    // Сохраняем видимый ракурс, даже если предыдущий свайп ещё сглаживается.
+    const view = viewAngles.current;
+    view.targetYaw = view.yaw;
+    view.targetPitch = view.pitch;
+    setStanding((prev) => !prev);
+  };
 
   // Сыграть карту: если ты защищаешься — бьём первый неотбитый слот,
   // иначе это атака/подкидывание. Правомерность проверит сервер.
@@ -328,22 +328,12 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
   }, [orderedHand]);
 
   const onCardPointerDown = (index, e) => {
-    if (standingRef.current) return; // играть можно только сидя
+    if (standingRef.current || dragState.current || !e.isPrimary || e.button !== 0) return;
     setSelectedIndex((prev) => (prev === index ? null : index));
     selectedRef.current = index;
-    dragState.current.dragging = true;
-    dragState.current.isThrow = true;
+    dragState.current = { pointerId: e.pointerId, isThrow: true };
     throwStart.current = { x: e.clientX, y: e.clientY };
   };
-
-  // ---- Гироскоп ОТКЛЮЧЁН намеренно ----
-  // На Android датчики ориентации часто дают дёрганые/неоткалиброванные
-  // значения (в отличие от iOS, где либо разрешение не выдано и включался
-  // тот же плавный свайв пальцем, либо сенсор стабильнее). Чтобы поведение
-  // было ОДИНАКОВЫМ на всех телефонах и совпадало с управлением мышью на
-  // ноуте, камера теперь поворачивается ТОЛЬКО пальцем/мышью — везде один
-  // и тот же код (onPointerMove ниже), без зависимости от кривых сенсоров.
-  const handleOrientation = useCallback(() => {}, []);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -357,8 +347,10 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
     camera.rotation.order = 'YXZ';
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
-    const maxPixelRatio = () => Math.min(window.devicePixelRatio || 1, mount.clientWidth < 740 ? 1.35 : 1.8);
-    let pixelRatio = maxPixelRatio();
+    const mobileViewport = () => mount.clientWidth < 740;
+    const maxPixelRatio = () => Math.min(window.devicePixelRatio || 1, mobileViewport() ? 1.65 : 1.8);
+    const initialPixelRatio = () => Math.min(maxPixelRatio(), mobileViewport() ? 1.35 : 1.8);
+    let pixelRatio = initialPixelRatio();
     renderer.setPixelRatio(pixelRatio);
     const fitViewport = () => {
       camera.aspect = mount.clientWidth / Math.max(1, mount.clientHeight);
@@ -574,11 +566,7 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
     camera.lookAt(0, 0.61, 0);
     const baseYaw = camera.rotation.y;
     const basePitch = camera.rotation.x;
-    const initialStand = standingRef.current ? 1 : 0;
-    const standState = { current: initialStand, target: initialStand };
-    sceneApiRef.current.setStanding = (v) => {
-      standState.target = v ? 1 : 0;
-    };
+    let standHeight = standingRef.current ? 1 : 0;
 
     // ---- Бросок карты в зону-промежуток между атакующим и защищающимся ----
     const flyingCards = [];
@@ -876,15 +864,16 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       return delay;
     };
 
-    // ---- Управление мышью/пальцем (десктоп-фолбэк и доп. контроль камерой) ----
+    // Углы камеры меняет только указатель, начавший жест на 3D-сцене.
     const onPointerDown = (e) => {
-      if (dragState.current.isThrow) return; // жест уже начат нажатием на карту в руке
-      dragState.current.dragging = true;
-      dragState.current.lastX = e.clientX;
-      dragState.current.lastY = e.clientY;
+      if (dragState.current || !e.isPrimary || e.button !== 0) return;
+      renderer.domElement.setPointerCapture(e.pointerId);
+      dragState.current = { pointerId: e.pointerId, isThrow: false, lastX: e.clientX, lastY: e.clientY };
     };
     const onPointerMove = (e) => {
-      if (dragState.current.isThrow) {
+      const drag = dragState.current;
+      if (drag?.pointerId !== e.pointerId) return;
+      if (drag.isThrow) {
         const inHandZone = e.clientY > mount.clientHeight - 150;
 
         // Тянем карту над столом — подсвечиваем ту, которую собираемся бить
@@ -920,17 +909,20 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
         }
         return;
       }
-      if (!dragState.current.dragging) return;
-      const dx = e.clientX - dragState.current.lastX;
-      const dy = e.clientY - dragState.current.lastY;
-      dragState.current.lastX = e.clientX;
-      dragState.current.lastY = e.clientY;
-      const g = gyroState.current;
-      g.targetYaw = THREE.MathUtils.clamp(g.targetYaw - dx * 0.005, -1.1, 1.1);
-      g.targetPitch = THREE.MathUtils.clamp(g.targetPitch - dy * 0.005, -0.85, 0.6);
+      if (!renderer.domElement.hasPointerCapture(e.pointerId)) return;
+      const dx = e.clientX - drag.lastX;
+      const dy = e.clientY - drag.lastY;
+      drag.lastX = e.clientX;
+      drag.lastY = e.clientY;
+      const view = viewAngles.current;
+      view.targetYaw = THREE.MathUtils.clamp(view.targetYaw - dx * 0.005, -1.1, 1.1);
+      view.targetPitch = THREE.MathUtils.clamp(view.targetPitch - dy * 0.005, -0.85, 0.6);
     };
     const onPointerUp = (e) => {
-      if (dragState.current.isThrow) {
+      const drag = dragState.current;
+      if (drag?.pointerId !== e.pointerId) return;
+      dragState.current = null;
+      if (drag.isThrow) {
         const dx = e.clientX - throwStart.current.x;
         const dy = e.clientY - throwStart.current.y;
         const dist = Math.hypot(dx, dy);
@@ -968,22 +960,24 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
         targetSlotRef.current = null;
         sceneApiRef.current.highlightSlot?.(null);
       }
-      dragState.current.dragging = false;
-      dragState.current.isThrow = false;
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
-    const cancelPointer = () => {
-      dragState.current.dragging = false;
-      dragState.current.isThrow = false;
+    const cancelPointer = (e) => {
+      const drag = dragState.current;
+      if (!drag || (e.type !== 'blur' && drag.pointerId !== e.pointerId)) return;
+      dragState.current = null;
+      if (!drag.isThrow) return;
       targetSlotRef.current = null;
       hoverIndexRef.current = null;
       setHoverIndex(null);
       sceneApiRef.current.highlightSlot?.(null);
     };
+    renderer.domElement.addEventListener('lostpointercapture', cancelPointer);
     window.addEventListener('pointercancel', cancelPointer);
+    window.addEventListener('blur', cancelPointer);
 
     // ---- Цикл рендера ----
     let raf;
@@ -996,13 +990,13 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       const frameScale = Math.min(3, Math.max(0, elapsed * 0.06));
       previousFrame = now;
       const smoothing = 1 - 0.92 ** frameScale;
-      const g = gyroState.current;
-      g.dYaw += (g.targetYaw - g.dYaw) * smoothing;
-      g.dPitch += (g.targetPitch - g.dPitch) * smoothing;
-      standState.current += (standState.target - standState.current) * smoothing;
-      camera.rotation.y = baseYaw + g.dYaw;
-      camera.rotation.x = basePitch + g.dPitch;
-      camera.position.y = mySeatPos.y + standState.current * 0.85;
+      const view = viewAngles.current;
+      view.yaw += (view.targetYaw - view.yaw) * smoothing;
+      view.pitch += (view.targetPitch - view.pitch) * smoothing;
+      standHeight += (Number(standingRef.current) - standHeight) * smoothing;
+      camera.rotation.y = baseYaw + view.yaw;
+      camera.rotation.x = basePitch + view.pitch;
+      camera.position.y = mySeatPos.y + standHeight * 0.85;
       for (const seat of opponentSeats) {
         seat.avatar?.update(now, playersRef.current[seat.index]?.cardCount ?? 0);
       }
@@ -1011,7 +1005,9 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
         sampleTime += elapsed;
         if (sampleCount === 120) {
           const average = sampleTime / sampleCount;
-          const nextRatio = THREE.MathUtils.clamp(pixelRatio + (average > 23 ? -0.15 : average < 18 ? 0.10 : 0),
+          // На мобильном экране ровные 30 FPS не требуют снижать базовую резкость.
+          const slowFrame = mobileViewport() && pixelRatio <= initialPixelRatio() ? 35 : 23;
+          const nextRatio = THREE.MathUtils.clamp(pixelRatio + (average > slowFrame ? -0.15 : average < 18 ? 0.10 : 0),
             0.8, maxPixelRatio());
           if (Math.abs(nextRatio - pixelRatio) > 0.01) {
             pixelRatio = nextRatio;
@@ -1081,8 +1077,10 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', cancelPointer);
+      window.removeEventListener('blur', cancelPointer);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('deviceorientation', handleOrientation);
+      renderer.domElement.removeEventListener('lostpointercapture', cancelPointer);
+      dragState.current = null;
       mount.removeChild(renderer.domElement);
       for (const seat of opponentSeats) {
         if (seat.avatar) {
@@ -1106,7 +1104,7 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       textures.forEach((tex) => tex.dispose());
       renderer.dispose();
     };
-  }, [seatSignature, handleOrientation]);
+  }, [seatSignature]);
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100dvh', background: C.ink, overflow: 'hidden' }}>
@@ -1744,6 +1742,7 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       {/* Встать/сесть — приподнять точку обзора над столом */}
       {!finished && (
         <button
+          type="button"
           onClick={toggleStand}
           style={{
             position: 'absolute',
@@ -1759,6 +1758,7 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
             fontWeight: 600,
             fontFamily: "'Inter', sans-serif",
             cursor: 'pointer',
+            touchAction: 'manipulation',
             textAlign: 'center',
             lineHeight: 1.3,
             whiteSpace: 'pre-line',
