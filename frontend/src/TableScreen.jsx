@@ -577,7 +577,8 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
       return cardFaceCache[key];
     };
     // ---- ОТБОЙ: все карты со стола уезжают в сброс ----
-    const DISCARD_POS = new THREE.Vector3(-1.35, 0.24, 1.15);
+    // Собираем отбой перед колодой, внутри кольца всех зон розыгрыша.
+    const DISCARD_POS = new THREE.Vector3(0, 0.193, 0.78);
     let discardCount = 0;
     // Все карты, когда-либо улетевшие в сброс — resetTable должен их видеть.
     // Раньше карты в отбое сразу выпадали из shownCards (как только заход
@@ -759,7 +760,7 @@ export default function TableScreen({ state, actions, error, connectionStatus, o
             start: mesh.position.clone(),
             end: target,
             startRotZ: mesh.rotation.z,
-            endRotZ: Math.random() * Math.PI * 2,
+            endRotZ: Math.PI / 2 + (Math.random() - 0.5) * 0.24,
             t0: performance.now() + i * 40,
             duration: 460,
             slide: true,
