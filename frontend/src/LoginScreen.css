@@ -54,7 +54,7 @@
 .club-entry__brand h1 {
   margin: 0;
   color: #f4dfbb;
-  font: 600 clamp(75px, 9.2vw, 146px)/0.82 'Cormorant Garamond', Georgia, serif;
+  font: 600 clamp(75px, 9.2vw, 146px)/1.08 'Cormorant Garamond', Georgia, serif;
   letter-spacing: -0.07em;
   text-shadow: 0 1px #fff0c1, 0 4px #5a331c, 0 13px 30px #110802;
 }
@@ -456,7 +456,7 @@
 
   .club-entry__brand h1 span {
     display: inline;
-    margin: 0;
+    margin-inline-start: 0.55em;
     padding: 0;
     font-size: 9px;
     letter-spacing: 0.11em;
